@@ -62,8 +62,8 @@ ignore:
 ## Composite actions
 
 [`initialise_devenv`](.github/actions/initialise_devenv/action.yml) prepares a GitHub Actions runner: it checks out the repository, installs Nix and devenv, configures
-the public Cachix caches and runs `devenv test`. Optionally it caches the Nix store and Podman images and authenticates to Google Cloud with Workload Identity
-Federation. See the action's description and inputs for details.
+the public Cachix caches and runs `devenv test`. Optionally it frees disk space by deleting the runner's tool cache, caches the Nix store and Podman images and
+authenticates to Google Cloud with Workload Identity Federation. See the action's description and inputs for details.
 
 Subsequent steps run commands in the devenv shell with `shell: devenv shell bash -- -e {0}`.
 
