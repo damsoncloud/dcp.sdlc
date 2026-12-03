@@ -69,12 +69,15 @@ Subsequent steps run commands in the devenv shell with `shell: devenv shell bash
 
 The Nix store cache (`cache_nix_store: 'true'`) also holds the Nix user cache with flake sources, so a restored runner skips most downloads and builds of devenv and
 the devenv shell. A cache saved on the default branch is restorable on every branch, while one saved on another branch only there, so save it only on the default
-branch, as this repository's [CI workflow](.github/workflows/cicd.yaml) does, and only restore it elsewhere:
+branch, as this repository's [CI workflow](.github/workflows/cicd.yaml) does, and only restore it elsewhere. Before saving, garbage collection reduces the Nix store
+to `cache_nix_store_max_size`, 3G by default, collecting first the paths no root references, which include the build inputs of devenv; set it above the store size
+which the job's post step reports, so that the restored runner does not download or build them again:
 
 ```yaml
 - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2.0.0
   with:
     cache_nix_store: 'true'
+    cache_nix_store_max_size: 5G
     cache_nix_store_save: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     github_access_token: ${{ github.token }}
 ```

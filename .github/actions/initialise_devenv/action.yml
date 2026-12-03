@@ -6,7 +6,8 @@ description: >
     - checkouts the repository
     - installs Nix
     - caches Nix store and Nix user cache (flake sources, evaluation cache) if enabled via `cache_nix_store` flag with `'true'` value (defaults to `'false'`),
-      restoring only, without saving, when `cache_nix_store_save` is `'false'` (defaults to `'true'`)
+      restoring only, without saving, when `cache_nix_store_save` is `'false'` (defaults to `'true'`), and collecting garbage before saving
+      until the Nix store is at most `cache_nix_store_max_size` (defaults to `'3G'`)
     - caches Podman objects if enabled via `cache_podman` flag with `'true'` value (defaults to `'false'`),
       keyed by the content of files matching the `cache_podman_key_files` glob pattern (required when caching Podman objects)
     - configures most common cachix public binary caches (python, terraform, devenv)
@@ -20,6 +21,12 @@ inputs:
     description: Execute step which caches nix-store
     required: false
     default: 'false'
+  cache_nix_store_max_size:
+    description: >
+      Nix store size which garbage collection before saving the nix-store cache reduces it to, e.g. '5G'; paths still needed by the next run but not referenced
+      by any root, such as build inputs of devenv, are collected first when the store is larger
+    required: false
+    default: '3G'
   cache_nix_store_save:
     description: Save the nix-store cache when `cache_nix_store` is enabled; 'false' only restores it
     required: false
@@ -85,10 +92,10 @@ runs:
       name: Cache nix-store
       uses: nix-community/cache-nix-action@v7
       with:
-        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
+        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ inputs.cache_nix_store_max_size }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
         restore-prefixes-first-match: nix-${{ runner.os }}-
         paths: ~/.cache/nix
-        gc-max-store-size-linux: 3G
+        gc-max-store-size-linux: ${{ inputs.cache_nix_store_max_size }}
         save: ${{ inputs.cache_nix_store_save }}
 
     - if: ${{ inputs.cache_podman == 'true' && inputs.cache_podman_key_files == '' }}
