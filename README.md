@@ -75,21 +75,24 @@ defaults to `damsoncloud/dcp.sdlc`.
 
 The callers grant the listed permissions; reusable workflows cannot exceed them.
 
-* [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, uploading the scan to GitHub code
-  scanning. Permissions: `contents: read`, `security-events: write`.
-* [`container-image-release.yaml`](.github/workflows/container-image-release.yaml) bumps the version from the latest `v*` tag, builds, smoke-tests and scans the
-  image, pushes it to GitHub Packages, creates a GitHub release and opens a version bump pull request. Runs on the default branch only. Input `bump`: `major`,
-  `minor` or `patch`. Permissions: `contents: write`, `packages: write`, `pull-requests: write`.
-* [`container-image-scan.yaml`](.github/workflows/container-image-scan.yaml) scans a published image for vulnerabilities, uploading the results to GitHub code
-  scanning. Input `tag`, defaults to `latest`. Permissions: `contents: read`, `security-events: write`.
-* [`github-release.yaml`](.github/workflows/github-release.yaml) bumps the version from the latest `v*` tag and creates a GitHub release with its `vX.Y.Z` tag,
-  without a floating major tag. For repositories whose release is only the tag, e.g. Terraform modules, which the Terraform Registry publishes from their tags.
-  Runs on the default branch only. Input `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
-* [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) checks for a newer dcp.sdlc release, validates the upgrade without pushing it and keeps an upgrade
-  issue up to date; it fails when the upgrade does not pass validation. Permissions: `contents: read`, `issues: write`.
+* [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, uploading the scan to GitHub code scanning. Permissions:
+  `contents: read`, `security-events: write`.
+* [`container-image-release.yaml`](.github/workflows/container-image-release.yaml) bumps the version from the latest `v*` tag, builds, smoke-tests and scans the image, pushes it to
+  the registry, creates a GitHub release and opens a version bump pull request. Runs on the default branch only. Input `bump`: `major`, `minor` or `patch`. Permissions:
+  `contents: write`, `pull-requests: write`, plus `packages: write` for GitHub Packages or `id-token: write` for Artifact Registry.
+* [`container-image-scan.yaml`](.github/workflows/container-image-scan.yaml) scans a published image for vulnerabilities, uploading the results to GitHub code scanning. Input
+  `tag`, defaults to `latest`. Permissions: `contents: read`, `security-events: write`, plus `id-token: write` for Artifact Registry.
+* [`github-release.yaml`](.github/workflows/github-release.yaml) bumps the version from the latest `v*` tag and creates a GitHub release with its `vX.Y.Z` tag, without a floating
+  major tag. For repositories whose release is only the tag, e.g. Terraform modules, which the Terraform Registry publishes from their tags. Runs on the default branch only. Input
+  `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
+* [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) checks for a newer dcp.sdlc release, validates the upgrade without pushing it and keeps an upgrade issue up to
+  date; it fails when the upgrade does not pass validation. Permissions: `contents: read`, `issues: write`.
 
-The container image workflows require the devenvbase [`container-image` module](devenvbase/README.md#container-image-module). The release workflow opens its
-version bump pull request with `GITHUB_TOKEN`, whose workflows run only once a maintainer approves them when reviewing.
+The container image release and scan workflows use `ghcr.io/<owner>/<repository>` in GitHub Packages by default. For a private image in Artifact Registry, set `registry_image` to
+the image path without a tag, and `gcp_workload_identity_provider` and `gcp_service_account` to the identity allowed to push and pull it.
+
+The container image workflows require the devenvbase [`container-image` module](devenvbase/README.md#container-image-module). The release workflow opens its version bump pull
+request with `GITHUB_TOKEN`, whose workflows run only once a maintainer approves them when reviewing.
 
 Example callers:
 
