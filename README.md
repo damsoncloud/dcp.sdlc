@@ -67,6 +67,18 @@ authenticates to Google Cloud with Workload Identity Federation. See the action'
 
 Subsequent steps run commands in the devenv shell with `shell: devenv shell bash -- -e {0}`.
 
+The Nix store cache (`cache_nix_store: 'true'`) also holds the Nix user cache with flake sources, so a restored runner skips most downloads and builds of devenv and
+the devenv shell. A cache saved on the default branch is restorable on every branch, while one saved on another branch only there, so save it only on the default
+branch, as this repository's [CI workflow](.github/workflows/cicd.yaml) does, and only restore it elsewhere:
+
+```yaml
+- uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2.0.0
+  with:
+    cache_nix_store: 'true'
+    cache_nix_store_save: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    github_access_token: ${{ github.token }}
+```
+
 [`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the
 dcp.sdlc `repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository`
 defaults to `damsoncloud/dcp.sdlc`.

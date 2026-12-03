@@ -5,7 +5,7 @@ description: >
       (defaults to `'false'`)
     - checkouts the repository
     - installs Nix
-    - caches Nix store if enabled via `cache_nix_store` flag with `'true'` value (defaults to `'false'`),
+    - caches Nix store and Nix user cache (flake sources, evaluation cache) if enabled via `cache_nix_store` flag with `'true'` value (defaults to `'false'`),
       restoring only, without saving, when `cache_nix_store_save` is `'false'` (defaults to `'true'`)
     - caches Podman objects if enabled via `cache_podman` flag with `'true'` value (defaults to `'false'`),
       keyed by the content of files matching the `cache_podman_key_files` glob pattern (required when caching Podman objects)
@@ -85,8 +85,9 @@ runs:
       name: Cache nix-store
       uses: nix-community/cache-nix-action@v7
       with:
-        primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
+        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
         restore-prefixes-first-match: nix-${{ runner.os }}-
+        paths: ~/.cache/nix
         gc-max-store-size-linux: 3G
         save: ${{ inputs.cache_nix_store_save }}
 
