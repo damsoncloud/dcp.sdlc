@@ -1,7 +1,8 @@
 name: Initialise devenv.sh environment
 description: >
   This action performs the following steps:
-    - deletes directory with huge but unnecessary cached files
+    - deletes the runner's tool cache (/opt/hostedtoolcache) to free disk space if enabled via `free_disk_space` flag with `'true'` value
+      (defaults to `'false'`)
     - checkouts the repository
     - installs Nix
     - caches Nix store if enabled via `cache_nix_store` flag with `'true'` value (defaults to `'false'`),
@@ -39,6 +40,10 @@ inputs:
     description: devenv.sh release tag to install
     required: false
     default: 'v2.4.0'
+  free_disk_space:
+    description: Delete the runner's tool cache (/opt/hostedtoolcache), unused with Nix, for jobs short of disk space; takes about 25 seconds
+    required: false
+    default: 'false'
   gcp_access_token_scopes:
     description: Scopes to use for Google Cloud Platform access token
     required: false
@@ -62,7 +67,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Delete huge unnecessary tools folder to save some space for real work :)
+    - if: ${{ inputs.free_disk_space == 'true' }}
+      name: Delete the runner's tool cache to free disk space
       shell: bash
       run: rm -rf /opt/hostedtoolcache
 

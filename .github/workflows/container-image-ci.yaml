@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
         with:
+          free_disk_space: 'true'
           github_access_token: ${{ github.token }}
 
       - name: Build the container image
