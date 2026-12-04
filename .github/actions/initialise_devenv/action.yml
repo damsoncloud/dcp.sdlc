@@ -87,7 +87,7 @@ runs:
         fetch-depth: ${{ inputs.checkout_fetch_depth }}
 
     - name: Install Nix
-      uses: nixbuild/nix-quick-install-action@v35
+      uses: nixbuild/nix-quick-install-action@v36
       with:
         github_access_token: ${{ inputs.github_access_token }}
 
