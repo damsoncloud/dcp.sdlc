@@ -11,7 +11,8 @@ description: >
     - caches Podman objects if enabled via `cache_podman` flag with `'true'` value (defaults to `'false'`),
       keyed by the content of files matching the `cache_podman_key_files` glob pattern (required when caching Podman objects)
     - configures most common cachix public binary caches (python, terraform, devenv)
-    - installs devenv.sh (version pinned to `devenv_version` input value)
+    - installs devenv.sh (version pinned to `devenv_version` input value), from its store path in the devenv Cachix cache for the versions
+      and architectures listed in the step, otherwise from its flake
     - executes `devenv test` command if `skip_devenv_test` is set to `'false'` (defaults to `'false'`)
     - authenticates to Google Cloud Platform (for example for Terraform) if `gcp_workload_identity_provider` is set.
       GCP access token scopes can be provided in a string variable `gcp_access_token_scopes` (defaults to `'https://www.googleapis.com/auth/cloud-platform'`).
@@ -99,8 +100,10 @@ runs:
         MAX_SIZE: ${{ inputs.cache_nix_store_max_size }}
         SAVE: ${{ inputs.cache_nix_store_save }}
       # The cache is restored with sudo tar, which would create a missing ~/.cache owned by root, so that e.g. uv could not create ~/.cache/uv
+      # Bump the key format version when caches saved by earlier versions of this action hold paths no longer needed, so that they are not restored
       run: |
         mkdir -p ~/.cache
+        echo "key_prefix=nix-v2-${RUNNER_OS}-" | tee -a "$GITHUB_OUTPUT"
         echo "max_size=${MAX_SIZE:-5G}" | tee -a "$GITHUB_OUTPUT"
         echo "save=${SAVE:-$DEFAULT_BRANCH}" | tee -a "$GITHUB_OUTPUT"
 
@@ -108,8 +111,8 @@ runs:
       name: Cache nix-store
       uses: nix-community/cache-nix-action@v7
       with:
-        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ steps.nix-cache.outputs.max_size }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
-        restore-prefixes-first-match: nix-${{ runner.os }}-
+        primary-key: ${{ steps.nix-cache.outputs.key_prefix }}${{ inputs.devenv_version }}-${{ steps.nix-cache.outputs.max_size }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
+        restore-prefixes-first-match: ${{ steps.nix-cache.outputs.key_prefix }}
         paths: ~/.cache/nix
         gc-max-store-size-linux: ${{ steps.nix-cache.outputs.max_size }}
         save: ${{ steps.nix-cache.outputs.save }}
@@ -138,9 +141,19 @@ runs:
         extraPullNames: cachix, nixpkgs-python, nixpkgs-terraform
         skipPush: true
 
+    # A store path is substituted from the devenv Cachix cache without evaluating the devenv flake, which fetches and patches its own nixpkgs,
+    # about 180k files in the Nix store, slowing down both the installation and the restoration of the nix-store cache.
+    # The store path of a version: nix eval --accept-flake-config --raw github:cachix/devenv/<version>#packages.x86_64-linux.default.outPath
     - name: Install devenv.sh
-      run: nix profile add --accept-flake-config github:cachix/devenv/${{ inputs.devenv_version }}
       shell: bash
+      env:
+        DEVENV_VERSION: ${{ inputs.devenv_version }}
+      run: |
+        case "${DEVENV_VERSION}-${RUNNER_ARCH}" in
+          v2.4.0-X64) installable=/nix/store/axhrys71dyh0l7gynicv8mfy9y9mjc4i-devenv-wrapped-2.4.0 ;;
+          *) installable="github:cachix/devenv/${DEVENV_VERSION}" ;;
+        esac
+        nix profile add --accept-flake-config "$installable"
 
     - if: ${{ inputs.gcp_workload_identity_provider != '' }}
       name: Authenticate to Google Cloud Platform

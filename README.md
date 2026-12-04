@@ -67,6 +67,10 @@ with Workload Identity Federation. See the action's description and inputs for d
 
 Subsequent steps run commands in the devenv shell with `shell: devenv shell bash -- -e {0}`.
 
+The action installs devenv from its store path in the devenv Cachix cache, which skips evaluating the devenv flake with its own nixpkgs, when the store path of the `devenv_version`
+and the runner's architecture is listed in the installation step, otherwise from the flake. When upgrading the default `devenv_version`, add its store path, as the step's comment
+describes.
+
 The Nix store cache (`cache_nix_store: 'true'`) also holds the Nix user cache with flake sources, so a restored runner skips most downloads and builds of devenv and the devenv
 shell. By default, it is saved only on the default branch, as a cache saved there is restorable on every branch, while one saved on another branch only there. Before saving,
 garbage collection reduces the Nix store to `cache_nix_store_max_size`, 5G by default, collecting first the paths no root references, which include the build inputs of devenv;
