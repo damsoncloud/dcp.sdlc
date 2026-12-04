@@ -6,8 +6,8 @@ description: >
     - checkouts the repository
     - installs Nix
     - caches Nix store and Nix user cache (flake sources, evaluation cache) if enabled via `cache_nix_store` flag with `'true'` value (defaults to `'false'`),
-      restoring only, without saving, when `cache_nix_store_save` is `'false'` (defaults to `'true'`), and collecting garbage before saving
-      until the Nix store is at most `cache_nix_store_max_size` (defaults to `'3G'`)
+      saving it only on the default branch unless `cache_nix_store_save` is set to `'true'` (save) or `'false'` (restore only), and collecting
+      garbage before saving until the Nix store is at most `cache_nix_store_max_size` (defaults to `'5G'`); empty values select the defaults
     - caches Podman objects if enabled via `cache_podman` flag with `'true'` value (defaults to `'false'`),
       keyed by the content of files matching the `cache_podman_key_files` glob pattern (required when caching Podman objects)
     - configures most common cachix public binary caches (python, terraform, devenv)
@@ -24,13 +24,15 @@ inputs:
   cache_nix_store_max_size:
     description: >
       Nix store size which garbage collection before saving the nix-store cache reduces it to, e.g. '5G'; paths still needed by the next run but not referenced
-      by any root, such as build inputs of devenv, are collected first when the store is larger
+      by any root, such as build inputs of devenv, are collected first when the store is larger; empty means 5G
     required: false
-    default: '3G'
+    default: ''
   cache_nix_store_save:
-    description: Save the nix-store cache when `cache_nix_store` is enabled; 'false' only restores it
+    description: >
+      Save the nix-store cache when `cache_nix_store` is enabled: 'true' saves it, 'false' only restores it, empty saves it only on the default branch,
+      as a cache saved there is restorable on every branch, while one saved on another branch only there
     required: false
-    default: 'true'
+    default: ''
   cache_podman:
     description: Execute step which caches podman objects
     required: false
@@ -89,14 +91,26 @@ runs:
         github_access_token: ${{ inputs.github_access_token }}
 
     - if: ${{ inputs.cache_nix_store == 'true' }}
+      name: Resolve the nix-store cache settings
+      id: nix-cache
+      shell: bash
+      env:
+        DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        MAX_SIZE: ${{ inputs.cache_nix_store_max_size }}
+        SAVE: ${{ inputs.cache_nix_store_save }}
+      run: |
+        echo "max_size=${MAX_SIZE:-5G}" | tee -a "$GITHUB_OUTPUT"
+        echo "save=${SAVE:-$DEFAULT_BRANCH}" | tee -a "$GITHUB_OUTPUT"
+
+    - if: ${{ inputs.cache_nix_store == 'true' }}
       name: Cache nix-store
       uses: nix-community/cache-nix-action@v7
       with:
-        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ inputs.cache_nix_store_max_size }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
+        primary-key: nix-${{ runner.os }}-${{ inputs.devenv_version }}-${{ steps.nix-cache.outputs.max_size }}-${{ hashFiles('**/*.nix', '**/devenv.lock') }}
         restore-prefixes-first-match: nix-${{ runner.os }}-
         paths: ~/.cache/nix
-        gc-max-store-size-linux: ${{ inputs.cache_nix_store_max_size }}
-        save: ${{ inputs.cache_nix_store_save }}
+        gc-max-store-size-linux: ${{ steps.nix-cache.outputs.max_size }}
+        save: ${{ steps.nix-cache.outputs.save }}
 
     - if: ${{ inputs.cache_podman == 'true' && inputs.cache_podman_key_files == '' }}
       name: Validate podman caching inputs

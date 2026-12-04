@@ -8,6 +8,11 @@ name: dcp.sdlc check
 
 on:
   workflow_call:
+    inputs:
+      cache_nix_store:
+        description: Restore the Nix store cache saved by the repository's other workflows, see the `initialise_devenv` action; the check never saves it
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ jobs:
       - if: steps.versions.outputs.outdated == 'true'
         uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
         with:
-          cache_nix_store: 'true'
+          cache_nix_store: ${{ inputs.cache_nix_store }}
           cache_nix_store_save: 'false'
           github_access_token: ${{ github.token }}
           skip_devenv_test: 'true'

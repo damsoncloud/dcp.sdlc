@@ -34,23 +34,23 @@ New repositories get this set-up from the private [TEMPLATE](https://github.com/
 
 ### CI conventions
 
-Each repository has a CI workflow in `.github/workflows/cicd.yaml`, triggered by pull requests and pushes to `main`. Its result is reported by a job named `ci`, the status
-check required by the organisation's ruleset. Workflows calling reusable workflows add a `ci` job depending on them, as in the [example callers](#reusable-workflows),
-because checks of reusable workflows are reported under the calling job's name.
+Each repository has a CI workflow in `.github/workflows/cicd.yaml`, triggered by pull requests and pushes to `main`. Its result is reported by a job named `ci`, the status check
+required by the organisation's ruleset. Workflows calling reusable workflows add a `ci` job depending on them, as in the [example callers](#reusable-workflows), because checks of
+reusable workflows are reported under the calling job's name.
 
-Repositories splitting CI into workflows filtered by paths, e.g. `cicd.yaml` ignoring `packer/**` and `packer-cicd.yaml` running only for it, name the job of each such
-workflow `ci`. A workflow skipped by its path filter reports no check, while every check named `ci` which reports must pass, so each pull request is gated by the
-workflows its changes trigger. Together, the path filters must cover every change: a pull request triggering none of these workflows reports no `ci` and cannot be merged.
+Repositories splitting CI into workflows filtered by paths, e.g. `cicd.yaml` ignoring `packer/**` and `packer-cicd.yaml` running only for it, name the job of each such workflow
+`ci`. A workflow skipped by its path filter reports no check, while every check named `ci` which reports must pass, so each pull request is gated by the workflows its changes
+trigger. Together, the path filters must cover every change: a pull request triggering none of these workflows reports no `ci` and cannot be merged.
 
 ### Upgrades
 
-Do not upgrade the references by hand or with Dependabot, which can only update the GitHub Actions references. Instead, run `dcp_sdlc_upgrade_pr [version]` in
-the repository's devenv shell: it creates a branch, upgrades to the release, the latest by default, updates all devenv inputs, runs `devenv test` and opens a pull
-request. `dcp_sdlc_upgrade [version]` only updates the references and the devenvbase lock.
+Do not upgrade the references by hand or with Dependabot, which can only update the GitHub Actions references. Instead, run `dcp_sdlc_upgrade_pr [version]` in the repository's
+devenv shell: it creates a branch, upgrades to the release, the latest by default, updates all devenv inputs, runs `devenv test` and opens a pull request.
+`dcp_sdlc_upgrade [version]` only updates the references and the devenvbase lock.
 
-The scheduled [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) workflow tells when to upgrade. It validates the upgrade to the latest release in the
-runner and keeps one open GitHub issue, labelled `dcp.sdlc upgrade`, with the result and the command above; the issue is closed once the repository is up to date.
-The upgrade itself cannot be automated with `GITHUB_TOKEN`, which cannot push commits changing workflow files.
+The scheduled [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) workflow tells when to upgrade. It validates the upgrade to the latest release in the runner and keeps
+one open GitHub issue, labelled `dcp.sdlc upgrade`, with the result and the command above; the issue is closed once the repository is up to date.The upgrade itself cannot be
+automated with `GITHUB_TOKEN`, which cannot push commits changing workflow files.
 
 Repositories with Dependabot ignore this repository:
 
@@ -61,34 +61,33 @@ ignore:
 
 ## Composite actions
 
-[`initialise_devenv`](.github/actions/initialise_devenv/action.yml) prepares a GitHub Actions runner: it checks out the repository, installs Nix and devenv, configures
-the public Cachix caches and runs `devenv test`. Optionally it frees disk space by deleting the runner's tool cache, caches the Nix store and Podman images and
-authenticates to Google Cloud with Workload Identity Federation. See the action's description and inputs for details.
+[`initialise_devenv`](.github/actions/initialise_devenv/action.yml) prepares a GitHub Actions runner: it checks out the repository, installs Nix and devenv, configures the public
+Cachix caches and runs `devenv test`. Optionally it frees disk space by deleting the runner's tool cache, caches the Nix store and Podman images and authenticates to Google Cloud
+with Workload Identity Federation. See the action's description and inputs for details.
 
 Subsequent steps run commands in the devenv shell with `shell: devenv shell bash -- -e {0}`.
 
-The Nix store cache (`cache_nix_store: 'true'`) also holds the Nix user cache with flake sources, so a restored runner skips most downloads and builds of devenv and
-the devenv shell. A cache saved on the default branch is restorable on every branch, while one saved on another branch only there, so save it only on the default
-branch, as this repository's [CI workflow](.github/workflows/cicd.yaml) does, and only restore it elsewhere. Before saving, garbage collection reduces the Nix store
-to `cache_nix_store_max_size`, 3G by default, collecting first the paths no root references, which include the build inputs of devenv; set it above the store size
-which the job's post step reports, so that the restored runner does not download or build them again:
+The Nix store cache (`cache_nix_store: 'true'`) also holds the Nix user cache with flake sources, so a restored runner skips most downloads and builds of devenv and the devenv
+shell. By default, it is saved only on the default branch, as a cache saved there is restorable on every branch, while one saved on another branch only there. Before saving,
+garbage collection reduces the Nix store to `cache_nix_store_max_size`, 5G by default, collecting first the paths no root references, which include the build inputs of devenv;
+raise it when the store size which the job's post step reports is larger, so that the restored runner does not download or build them again:
 
 ```yaml
 - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2.0.0
   with:
     cache_nix_store: 'true'
-    cache_nix_store_max_size: 5G
-    cache_nix_store_save: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     github_access_token: ${{ github.token }}
 ```
 
-[`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the
-dcp.sdlc `repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository`
-defaults to `damsoncloud/dcp.sdlc`.
+[`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the dcp.sdlc
+`repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository` defaults to
+`damsoncloud/dcp.sdlc`.
 
 ## Reusable workflows
 
-The callers grant the listed permissions; reusable workflows cannot exceed them.
+The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` restores the Nix store cache, without saving it, unless input
+`cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
+with the same defaults.
 
 * [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, uploading the scan to GitHub code scanning. Permissions:
   `contents: read`, `security-events: write`.
