@@ -5,6 +5,19 @@ name: Container image CI
 
 on:
   workflow_call:
+    inputs:
+      cache_nix_store:
+        description: Cache the Nix store, see the `initialise_devenv` action
+        type: boolean
+        default: false
+      cache_nix_store_max_size:
+        description: Nix store size the cache is reduced to before saving, see the `initialise_devenv` action; empty selects its default
+        type: string
+        default: ''
+      cache_nix_store_save:
+        description: "'true' saves the Nix store cache, 'false' only restores it, empty saves it only on the default branch"
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -19,6 +32,9 @@ jobs:
     steps:
       - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
         with:
+          cache_nix_store: ${{ inputs.cache_nix_store }}
+          cache_nix_store_max_size: ${{ inputs.cache_nix_store_max_size }}
+          cache_nix_store_save: ${{ inputs.cache_nix_store_save }}
           free_disk_space: 'true'
           github_access_token: ${{ github.token }}
 

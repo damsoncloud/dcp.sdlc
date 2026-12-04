@@ -14,6 +14,18 @@ on:
         description: Part of the semantic version to increase (major, minor or patch)
         type: string
         required: true
+      cache_nix_store:
+        description: Cache the Nix store, see the `initialise_devenv` action
+        type: boolean
+        default: false
+      cache_nix_store_max_size:
+        description: Nix store size the cache is reduced to before saving, see the `initialise_devenv` action; empty selects its default
+        type: string
+        default: ''
+      cache_nix_store_save:
+        description: "'true' saves the Nix store cache, 'false' only restores it, empty saves it only on the default branch"
+        type: string
+        default: ''
       registry_image:
         description: Image path without a tag, e.g. europe-west4-docker.pkg.dev/<project>/<repository>/<image>; defaults to ghcr.io/<owner>/<repository>
         type: string
@@ -42,6 +54,9 @@ jobs:
     steps:
       - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
         with:
+          cache_nix_store: ${{ inputs.cache_nix_store }}
+          cache_nix_store_max_size: ${{ inputs.cache_nix_store_max_size }}
+          cache_nix_store_save: ${{ inputs.cache_nix_store_save }}
           checkout_fetch_depth: 0
           free_disk_space: 'true'
           github_access_token: ${{ github.token }}
