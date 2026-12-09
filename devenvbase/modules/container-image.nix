@@ -9,6 +9,8 @@ let
   cfg = config.dcp.containerImage;
   python = config.languages.python;
   port = "\${PORT:-${toString cfg.port}}";
+  listens = cfg.port != null;
+  publishArgs = lib.optionalString listens ''--publish "127.0.0.1:${port}:${port}" --env PORT="${port}"'';
   version = "\${VERSION:-$(${cfg.versionCommand})}";
 
   buildArgs = {
@@ -53,16 +55,19 @@ in
     };
 
     port = mkOption {
-      type = types.port;
+      type = types.nullOr types.port;
       default = 8080;
-      description = "Default port the container listens on; the `PORT` environment variable takes precedence.";
+      description = "Default port the container listens on; the `PORT` environment variable takes precedence. `null` for an image listening on no port, e.g. a job.";
     };
 
     smokeTest = mkOption {
       type = types.nullOr types.str;
       default = null;
       example = "function_test -t offline";
-      description = "Command run by `image_test` against the running container, with `PORT` exported; `image_test` exists only when set.";
+      description = ''
+        Command run by `image_test` against the running container, with `PORT` exported; with `port` `null`, run without starting the container,
+        so the command runs the image itself. `image_test` exists only when set.
+      '';
     };
 
     scanSeverity = mkOption {
@@ -150,7 +155,6 @@ in
         description = "Run the container image locally, with Application Default Credentials mounted if present; extra arguments are passed to podman run";
         exec = ''
           set -euo pipefail
-          port="${port}"
           adc="''${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/application_default_credentials.json"
           container_adc=/etc/gcloud/adc.json
           run_args=(${lib.concatMapStringsSep " " (name: "--env ${name}") cfg.run.passEnv})
@@ -163,15 +167,17 @@ in
               --env GOOGLE_APPLICATION_CREDENTIALS="$container_adc"
             )
           fi
-          exec podman run --rm --publish "127.0.0.1:$port:$port" --env PORT="$port" "''${run_args[@]}" "$@" "$IMAGE"
+          exec podman run --rm ${publishArgs} "''${run_args[@]}" "$@" "$IMAGE"
         '';
       };
 
       image_test = lib.mkIf (cfg.smokeTest != null) {
         description = "Run smoke tests against the container image, without credentials";
-        packages = [ pkgs.curl ];
+        packages = lib.optional listens pkgs.curl;
         exec = ''
           set -euo pipefail
+        ''
+        + lib.optionalString listens ''
           export PORT="${port}"
           container=$(podman run --detach --rm --publish "127.0.0.1:$PORT:$PORT" --env PORT "$IMAGE")
           trap 'podman stop "$container" >/dev/null' EXIT
@@ -180,6 +186,8 @@ in
             curl --silent --output /dev/null "http://127.0.0.1:$PORT" && break
             sleep 1
           done
+        ''
+        + ''
           ${cfg.smokeTest} "$@"
         '';
       };

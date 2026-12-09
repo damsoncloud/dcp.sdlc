@@ -3,8 +3,9 @@ name: Container image scan
 # Scans a published container image of a repository for vulnerabilities and uploads the results to GitHub code scanning.
 # The image is pulled from GitHub Packages without authentication, or from Artifact Registry through Workload Identity Federation
 # when `gcp_workload_identity_provider` is set.
-# Callers must grant `contents: read` and `security-events: write`, plus `id-token: write` for Artifact Registry. The workflow declares
-# no permissions of its own, as a reusable workflow fails when it requests more than its caller grants.
+# Callers must grant `contents: read` and `security-events: write`, plus `id-token: write` for Artifact Registry and `actions: read` in
+# private repositories, which the code scanning upload needs there. The workflow declares no permissions of its own, as a reusable workflow
+# fails when it requests more than its caller grants.
 
 on:
   workflow_call:

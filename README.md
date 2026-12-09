@@ -94,12 +94,13 @@ The callers grant the listed permissions; reusable workflows cannot exceed them.
 with the same defaults.
 
 * [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, uploading the scan to GitHub code scanning. Permissions:
-  `contents: read`, `security-events: write`.
+  `contents: read`, `security-events: write`, plus `actions: read` in private repositories.
 * [`container-image-release.yaml`](.github/workflows/container-image-release.yaml) bumps the version from the latest `v*` tag, builds, smoke-tests and scans the image, pushes it to
   the registry, creates a GitHub release and opens a version bump pull request. Runs on the default branch only. Input `bump`: `major`, `minor` or `patch`. Permissions:
   `contents: write`, `pull-requests: write`, plus `packages: write` for GitHub Packages or `id-token: write` for Artifact Registry.
 * [`container-image-scan.yaml`](.github/workflows/container-image-scan.yaml) scans a published image for vulnerabilities, uploading the results to GitHub code scanning. Input
-  `tag`, defaults to `latest`. Permissions: `contents: read`, `security-events: write`, plus `id-token: write` for Artifact Registry.
+  `tag`, defaults to `latest`. Permissions: `contents: read`, `security-events: write`, plus `id-token: write` for Artifact Registry and `actions: read` in
+  private repositories.
 * [`github-release.yaml`](.github/workflows/github-release.yaml) bumps the version from the latest `v*` tag and creates a GitHub release with its `vX.Y.Z` tag, without a floating
   major tag. For repositories whose release is only the tag, e.g. Terraform modules, which the Terraform Registry publishes from their tags. Runs on the default branch only. Input
   `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
