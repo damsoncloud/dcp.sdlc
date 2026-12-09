@@ -124,8 +124,8 @@ dcp.containerImage = {
 | `containerfile` | `Containerfile` | Containerfile path relative to the repository root. |
 | `buildArgs` | `{ }` | Additional build arguments; values are expanded by the shell. |
 | `versionCommand` | `uv version --short` with uv, otherwise `version_latest` | Command printing the project version; the `VERSION` environment variable takes precedence. |
-| `port` | `8080` | Port the container listens on; the `PORT` environment variable takes precedence. |
-| `smokeTest` | `null` | Command run against the running container, with `PORT` exported. |
+| `port` | `8080` | Port the container listens on; the `PORT` environment variable takes precedence. `null` for an image listening on no port, e.g. a job. |
+| `smokeTest` | `null` | Command run against the running container, with `PORT` exported; with `port` `null`, it runs the image without credentials: `podman run --rm "$IMAGE"`. |
 | `scanSeverity` | `HIGH,CRITICAL` | Severities of fixable vulnerabilities failing the scan. |
 | `run.passEnv` | `[ ]` | Environment variables passed to the container by `image_run`, only when set. |
 
@@ -133,6 +133,7 @@ dcp.containerImage = {
 | --- | --- |
 | `image_build` | Builds the image, created at the last commit's time, with `VERSION`, `REVISION` and, with Python and uv, `PYTHON_VERSION` and `UV_VERSION`. |
 | `image_test` | Starts the container without credentials, waits for an HTTP response and runs `smokeTest`. Exists only when `smokeTest` is set. |
+| `image_test` with `port` `null` | Only runs `smokeTest`, which must run the image itself, without credentials. |
 | `image_scan [sarif-file]` | Scans the image with Trivy, failing on fixable vulnerabilities of `scanSeverity`; optionally writes a SARIF report of all fixable ones. |
 | `image_run [podman options]` | Runs the container locally, mounting Application Default Credentials read-only when present. |
 | `image_push` | Pushes the image to `REGISTRY_IMAGE` tagged with the version, its `major.minor`, `major` and `latest`. |
