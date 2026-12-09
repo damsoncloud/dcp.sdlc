@@ -125,7 +125,7 @@ dcp.containerImage = {
 | `buildArgs` | `{ }` | Additional build arguments; values are expanded by the shell. |
 | `versionCommand` | `uv version --short` with uv, otherwise `version_latest` | Command printing the project version; the `VERSION` environment variable takes precedence. |
 | `port` | `8080` | Port the container listens on; the `PORT` environment variable takes precedence. `null` for an image listening on no port, e.g. a job. |
-| `smokeTest` | `null` | Command run against the running container, with `PORT` exported. With `port` `null`, the command runs the image itself. |
+| `smokeTest` | `null` | Command run against the running container, with `PORT` exported. With `port` `null`, it runs the image itself without credentials: `podman run "$IMAGE"`. |
 | `scanSeverity` | `HIGH,CRITICAL` | Severities of fixable vulnerabilities failing the scan. |
 | `run.passEnv` | `[ ]` | Environment variables passed to the container by `image_run`, only when set. |
 

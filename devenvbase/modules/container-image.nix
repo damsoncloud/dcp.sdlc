@@ -66,7 +66,7 @@ in
       example = "function_test -t offline";
       description = ''
         Command run by `image_test` against the running container, with `PORT` exported; with `port` `null`, run without starting the container,
-        so the command runs the image itself. `image_test` exists only when set.
+        so the command runs the image itself, with `podman run "$IMAGE"` rather than `image_run`, which mounts credentials. `image_test` exists only when set.
       '';
     };
 

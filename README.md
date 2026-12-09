@@ -127,6 +127,8 @@ on:
       - main
 
 permissions:
+  # Only required in private repositories
+  actions: read
   contents: read
   security-events: write
 
@@ -184,6 +186,8 @@ on:
   workflow_dispatch:
 
 permissions:
+  # Only required in private repositories
+  actions: read
   contents: read
   security-events: write
 
