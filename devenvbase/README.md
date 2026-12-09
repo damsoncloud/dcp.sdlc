@@ -132,7 +132,8 @@ dcp.containerImage = {
 | Script | Description |
 | --- | --- |
 | `image_build` | Builds the image, created at the last commit's time, with `VERSION`, `REVISION` and, with Python and uv, `PYTHON_VERSION` and `UV_VERSION`. |
-| `image_test` | Runs `smokeTest` against the container it starts without credentials; with `port` `null`, `smokeTest` must run the image itself, without credentials. |
+| `image_test` | Starts the container without credentials, waits for an HTTP response and runs `smokeTest`. Exists only when `smokeTest` is set. |
+| `image_test` with `port` `null` | Only runs `smokeTest`, which must run the image itself, without credentials. |
 | `image_scan [sarif-file]` | Scans the image with Trivy, failing on fixable vulnerabilities of `scanSeverity`; optionally writes a SARIF report of all fixable ones. |
 | `image_run [podman options]` | Runs the container locally, mounting Application Default Credentials read-only when present. |
 | `image_push` | Pushes the image to `REGISTRY_IMAGE` tagged with the version, its `major.minor`, `major` and `latest`. |
