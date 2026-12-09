@@ -83,6 +83,10 @@ raise it when the store size which the job's post step reports is larger, so tha
     github_access_token: ${{ github.token }}
 ```
 
+[`sync_issue`](.github/actions/sync_issue/action.yml) keeps one open GitHub issue while a condition reported by a workflow holds, updating its title and body, and closes it
+once the condition clears. Issues match by label, and optionally by exact title, so one label can carry an issue per subject. The `dcp-sdlc-check.yaml` and
+`container-image-scan.yaml` workflows use it. See the action's description and inputs for details.
+
 [`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the dcp.sdlc
 `repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository` defaults to
 `damsoncloud/dcp.sdlc`.
@@ -93,14 +97,16 @@ The callers grant the listed permissions; reusable workflows cannot exceed them.
 `cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
 with the same defaults.
 
-* [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, uploading the scan to GitHub code scanning. Permissions:
-  `contents: read`, `security-events: write`, plus `actions: read` in private repositories.
+* [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, failing on vulnerabilities, and uploads the scan's SARIF
+  report to GitHub code scanning unless input `upload_sarif` is `false`. It runs `devenv test` unless input `skip_devenv_test` is `true`. Permissions: `contents: read`, plus
+  `security-events: write` with `upload_sarif`, and `actions: read` with it in private repositories.
 * [`container-image-release.yaml`](.github/workflows/container-image-release.yaml) bumps the version from the latest `v*` tag, builds, smoke-tests and scans the image, pushes it to
   the registry, creates a GitHub release and opens a version bump pull request. Runs on the default branch only. Input `bump`: `major`, `minor` or `patch`. Permissions:
   `contents: write`, `pull-requests: write`, plus `packages: write` for GitHub Packages or `id-token: write` for Artifact Registry.
-* [`container-image-scan.yaml`](.github/workflows/container-image-scan.yaml) scans a published image for vulnerabilities, uploading the results to GitHub code scanning. Input
-  `tag`, defaults to `latest`. Permissions: `contents: read`, `security-events: write`, plus `id-token: write` for Artifact Registry and `actions: read` in
-  private repositories.
+* [`container-image-scan.yaml`](.github/workflows/container-image-scan.yaml) scans a published image for vulnerabilities, failing on them, and uploads the scan's SARIF report to
+  GitHub code scanning or, with input `upload_sarif` set to `false`, keeps one open `vulnerability scan` issue per image, whatever the scanned tag, with the fixable vulnerabilities
+  which fail the scan, closed once the image is clean. Input `tag`, defaults to `latest`. Permissions: `contents: read`, plus `id-token: write` for Artifact Registry, and
+  `security-events: write` with `upload_sarif`, `actions: read` with it in private repositories, or `issues: write` without it.
 * [`github-release.yaml`](.github/workflows/github-release.yaml) bumps the version from the latest `v*` tag and creates a GitHub release with its `vX.Y.Z` tag, without a floating
   major tag. For repositories whose release is only the tag, e.g. Terraform modules, which the Terraform Registry publishes from their tags. Runs on the default branch only. Input
   `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
@@ -109,6 +115,10 @@ with the same defaults.
 
 The container image release and scan workflows use `ghcr.io/<owner>/<repository>` in GitHub Packages by default. For a private image in Artifact Registry, set `registry_image` to
 the image path without a tag, and `gcp_workload_identity_provider` and `gcp_service_account` to the identity allowed to push and pull it.
+
+Code scanning in private repositories needs [GitHub Code Security](https://docs.github.com/en/get-started/learning-about-github/about-github-advanced-security), paid per active
+committer. Private repositories without it set `upload_sarif: false`: the CI workflow then fails on vulnerabilities with the Trivy table in its log, and the scheduled scan workflow
+reports them in an issue.
 
 The container image workflows require the devenvbase [`container-image` module](devenvbase/README.md#container-image-module). The release workflow opens its version bump pull
 request with `GITHUB_TOKEN`, whose workflows run only once a maintainer approves them when reviewing.
@@ -127,7 +137,7 @@ on:
       - main
 
 permissions:
-  # Only required in private repositories
+  # `actions: read` is only required for SARIF uploads from private repositories
   actions: read
   contents: read
   security-events: write
@@ -186,7 +196,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  # Only required in private repositories
+  # `actions: read` is only required for SARIF uploads from private repositories
   actions: read
   contents: read
   security-events: write
@@ -194,6 +204,32 @@ permissions:
 jobs:
   scan:
     uses: damsoncloud/dcp.sdlc/.github/workflows/container-image-scan.yaml@v2.0.0
+```
+
+A private repository without GitHub Code Security, whose image is published to Artifact Registry:
+
+```yaml
+# .github/workflows/scan.yaml
+name: Vulnerability scan
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  scan:
+    uses: damsoncloud/dcp.sdlc/.github/workflows/container-image-scan.yaml@v2.0.0
+    with:
+      upload_sarif: false
+      registry_image: europe-west4-docker.pkg.dev/<project>/<repository>/<image>
+      gcp_workload_identity_provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+      gcp_service_account: <name>@<project>.iam.gserviceaccount.com
 ```
 
 ```yaml
@@ -229,12 +265,14 @@ changing workflow files. Before a major release, change these references to the 
 Use the devenv environment for building, testing and running code. It ensures use of tools specific to this particular project.
 
 * `devenv shell` starts the shell.
-* `devenv test` runs the git hooks and the [bats](https://bats-core.readthedocs.io) tests of the devenv scripts in [`tests/`](tests/); `bats tests` runs only the
-  latter.
+* `devenv test` runs the git hooks and the [bats](https://bats-core.readthedocs.io) tests of the devenv scripts and of the shell scripts of actions and workflow steps in
+  [`tests/`](tests/); `bats tests` runs only the latter.
 
 Each test runs a script in a temporary git repository with isolated git configuration. Commands with side effects outside the repository, e.g. `devenv` or `gh`,
 are replaced with stubs recording their arguments, see [`tests/test_helper.bash`](tests/test_helper.bash). The tests cover the scripts as configured in this
-repository's shell, which enables the container image module only for them, so branches depending on other module options, e.g. uv, are not tested.
+repository's shell, which enables the container image module only for them, so branches depending on other module options, e.g. uv, are not tested. The tests of actions
+and workflow steps extract the `run` script of a step by its `id` with `step_script` and run it with the environment the step would receive; the expressions around it, e.g.
+`if` conditions and inputs, are only checked by actionlint.
 
 This repository imports `./devenvbase` directly, so its shell and CI always use the working copy of devenvbase. Its
 [`cicd.yaml`](.github/workflows/cicd.yaml) workflow runs `devenv test` with the working copy of the composite action.

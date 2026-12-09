@@ -1,0 +1,113 @@
+name: Synchronise a GitHub issue
+description: >
+  Keeps one open GitHub issue, labelled `label`, while a condition reported by a workflow holds, and closes it once it no longer does. With
+  `open: 'true'`, it updates the title and body of the open issue, closing any further matching issues as superseded, or creates the issue when
+  none is open. With `open: 'false'`, it closes every matching issue with `close_comment`. Open issues match by label, and also by exact title
+  when `match_title` is `'true'`, so that one label can carry an issue per subject, e.g. per container image. Creates or updates the label.
+  Runs without Nix or devenv, using the GitHub CLI of the runner. The job must grant `issues: write`.
+
+inputs:
+  open:
+    description: "'true' keeps the issue open with the given title and body, 'false' closes the matching issues"
+    required: true
+  label:
+    description: Label of the issue, created when missing
+    required: true
+  label_description:
+    description: Description of the label
+    required: false
+    default: ''
+  label_color:
+    description: Colour of the label as a hexadecimal RGB value without the leading `#`
+    required: false
+    default: ededed
+  title:
+    description: Title of the issue; required with `open` or `match_title` set to 'true'
+    required: false
+    default: ''
+  body:
+    description: Body of the issue in Markdown, used with `open` set to 'true' when `body_file` is empty
+    required: false
+    default: ''
+  body_file:
+    description: Path of a file with the body of the issue in Markdown, taking precedence over `body`
+    required: false
+    default: ''
+  match_title:
+    description: "'true' matches open issues by label and exact title, 'false' by label only"
+    required: false
+    default: 'false'
+  close_comment:
+    description: Comment added to the issues closed with `open` set to 'false'
+    required: false
+    default: ''
+  github_token:
+    description: Token used to manage the issues and the label
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  number:
+    description: Number of the open issue, empty when the issues were closed
+    value: ${{ steps.sync.outputs.number }}
+
+runs:
+  using: composite
+  steps:
+    - id: sync
+      shell: bash
+      env:
+        BODY: ${{ inputs.body }}
+        BODY_FILE: ${{ inputs.body_file }}
+        CLOSE_COMMENT: ${{ inputs.close_comment }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github_token }}
+        LABEL: ${{ inputs.label }}
+        LABEL_COLOR: ${{ inputs.label_color }}
+        LABEL_DESCRIPTION: ${{ inputs.label_description }}
+        MATCH_TITLE: ${{ inputs.match_title }}
+        OPEN: ${{ inputs.open }}
+        TITLE: ${{ inputs.title }}
+      run: |
+        set -euo pipefail
+        for flag in OPEN MATCH_TITLE; do
+          if [ "${!flag}" != true ] && [ "${!flag}" != false ]; then
+            echo "::error::Input ${flag,,} must be 'true' or 'false', not '${!flag}'"
+            exit 1
+          fi
+        done
+        if [ -z "$TITLE" ] && { [ "$OPEN" = true ] || [ "$MATCH_TITLE" = true ]; }; then
+          echo "::error::Input title is required with open or match_title set to 'true'"
+          exit 1
+        fi
+
+        gh label create "$LABEL" --description "$LABEL_DESCRIPTION" --color "$LABEL_COLOR" --force >/dev/null
+        numbers=$(gh issue list --label "$LABEL" --state open --limit 100 --json number,title \
+          --jq '.[] | select(env.MATCH_TITLE == "false" or .title == env.TITLE) | .number')
+        issues=()
+        if [ -n "$numbers" ]; then
+          mapfile -t issues <<< "$numbers"
+        fi
+
+        if [ "$OPEN" = false ]; then
+          for number in "${issues[@]}"; do
+            gh issue close "$number" ${CLOSE_COMMENT:+--comment "$CLOSE_COMMENT"}
+          done
+          exit 0
+        fi
+
+        if [ -z "$BODY_FILE" ]; then
+          BODY_FILE="$RUNNER_TEMP/sync_issue_body.md"
+          printf '%s\n' "$BODY" > "$BODY_FILE"
+        fi
+        if [ "${#issues[@]}" -gt 0 ]; then
+          number=${issues[0]}
+          gh issue edit "$number" --title "$TITLE" --body-file "$BODY_FILE" >/dev/null
+          for superseded in "${issues[@]:1}"; do
+            gh issue close "$superseded" --comment "Superseded by #$number."
+          done
+        else
+          url=$(gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label "$LABEL")
+          number=${url##*/}
+        fi
+        echo "number=$number" >> "$GITHUB_OUTPUT"

@@ -1,11 +1,16 @@
 name: Container image scan
 
-# Scans a published container image of a repository for vulnerabilities and uploads the results to GitHub code scanning.
-# The image is pulled from GitHub Packages without authentication, or from Artifact Registry through Workload Identity Federation
-# when `gcp_workload_identity_provider` is set.
-# Callers must grant `contents: read` and `security-events: write`, plus `id-token: write` for Artifact Registry and `actions: read` in
-# private repositories, which the code scanning upload needs there. The workflow declares no permissions of its own, as a reusable workflow
-# fails when it requests more than its caller grants.
+# Scans a published container image of a repository for vulnerabilities and uploads the results to GitHub code scanning or, with
+# `upload_sarif` disabled, keeps one open GitHub issue per image, whatever the scanned tag, listing the fixable vulnerabilities which fail the
+# scan, closing it once the image is clean. The job fails when the scan finds such vulnerabilities.
+# The image is pulled from GitHub Packages without authentication, or from Artifact Registry through Workload Identity Federation when `gcp_workload_identity_provider` is set.
+# Private repositories can upload SARIF reports to GitHub code scanning only with GitHub Code Security; without it, they set `upload_sarif` to false.
+# Permissions callers must grant, as the workflow declares none of its own and a reusable workflow fails when it requests more than its caller grants:
+# - `contents: read`,
+# - `id-token: write` for Artifact Registry,
+# - `security-events: write` when `upload_sarif` is true,
+# - `actions: read` when `upload_sarif` is true in a private repository,
+# - `issues: write` when `upload_sarif` is false.
 
 on:
   workflow_call:
@@ -38,12 +43,21 @@ on:
         description: Service account impersonated to pull from Artifact Registry; required with gcp_workload_identity_provider
         type: string
         default: ''
+      upload_sarif:
+        description: Upload the SARIF report of the scan, which runs either way, to GitHub code scanning; private repositories need GitHub Code Security for it. False reports the vulnerabilities in a GitHub issue instead
+        type: boolean
+        default: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
     env:
+      FORCE_COLOR: '0'
       PUBLISHED_IMAGE: ${{ inputs.registry_image || format('ghcr.io/{0}', github.repository) }}:${{ inputs.tag }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SARIF_REPORT: trivy.sarif
+      TABLE_REPORT: trivy.txt
+      ISSUE_BODY_FILE: vulnerabilities.md
 
     steps:
       - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
@@ -65,19 +79,70 @@ jobs:
           token_format: access_token
 
       - name: Scan the published container image for vulnerabilities
+        id: scan
         shell: devenv shell bash -- -e {0}
         env:
           GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          # Without an upload, no SARIF report is written, which spares Trivy a second scan
+          SARIF_FILE: ${{ inputs.upload_sarif && env.SARIF_REPORT || '' }}
         run: |
+          set -o pipefail
           if [ -n "$GCP_ACCESS_TOKEN" ]; then
             podman login "${PUBLISHED_IMAGE%%/*}" --username oauth2accesstoken --password-stdin <<< "$GCP_ACCESS_TOKEN"
           fi
           podman pull "$PUBLISHED_IMAGE"
-          IMAGE="$PUBLISHED_IMAGE" image_scan trivy.sarif
+          # The standard output is the table of fixable vulnerabilities which fail the scan, written only once Trivy has scanned the image
+          IMAGE="$PUBLISHED_IMAGE" image_scan ${SARIF_FILE:+"$SARIF_FILE"} | tee "$TABLE_REPORT"
 
-      - if: ${{ !cancelled() && hashFiles('trivy.sarif') != '' }}
+      - if: ${{ !cancelled() && inputs.upload_sarif && hashFiles(env.SARIF_REPORT) != '' }}
         name: Upload the vulnerability scan results to GitHub code scanning
         uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: trivy.sarif
+          sarif_file: ${{ env.SARIF_REPORT }}
           category: image-published
+
+      - if: ${{ !cancelled() && !inputs.upload_sarif && steps.scan.outcome != 'skipped' }}
+        name: Write the vulnerability issue
+        id: issue
+        shell: bash
+        env:
+          SCAN: ${{ steps.scan.outcome }}
+        run: |
+          # The title names the image without its tag, so that the issue of a scanned version tag is closed by the scan of the next one
+          echo "title=Fixable vulnerabilities in ${PUBLISHED_IMAGE%:*}" >> "$GITHUB_OUTPUT"
+          if [ "$SCAN" = success ]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -s "$TABLE_REPORT" ]; then
+            echo "The scan failed before Trivy scanned the image; the issue is left unchanged"
+            exit 0
+          fi
+          # GitHub limits issue bodies to 65536 characters
+          table=$(cat "$TABLE_REPORT")
+          if [ "${#table}" -gt 60000 ]; then
+            table="${table:0:60000}
+          ...truncated, see the run for the full table"
+          fi
+          cat > "$ISSUE_BODY_FILE" <<EOF
+          The [scan]($RUN_URL) of \`$PUBLISHED_IMAGE\` finds fixable vulnerabilities which fail it. Rebuild and release the image with fixed
+          dependencies or base image; the issue closes once a scan passes.
+
+          \`\`\`text
+          $table
+          \`\`\`
+          EOF
+          echo "open=true" >> "$GITHUB_OUTPUT"
+
+      - if: ${{ !cancelled() && steps.issue.outputs.open != '' }}
+        name: Update the vulnerability issue
+        uses: damsoncloud/dcp.sdlc/.github/actions/sync_issue@v2
+        with:
+          open: ${{ steps.issue.outputs.open }}
+          label: vulnerability scan
+          label_description: The vulnerability scan of a published container image failed
+          label_color: d73a4a
+          title: ${{ steps.issue.outputs.title }}
+          match_title: 'true'
+          body_file: ${{ env.ISSUE_BODY_FILE }}
+          close_comment: The [scan](${{ env.RUN_URL }}) of `${{ env.PUBLISHED_IMAGE }}` finds no fixable vulnerabilities which fail it.
