@@ -66,7 +66,7 @@ in
       example = "function_test -t offline";
       description = ''
         Command run by `image_test` against the running container, with `PORT` exported; with `port` `null`, run without starting the container,
-        so the command runs the image itself, with `podman run "$IMAGE"` rather than `image_run`, which mounts credentials. `image_test` exists only when set.
+        so the command runs the image itself, with `podman run --rm "$IMAGE"` rather than `image_run`, which mounts credentials. `image_test` exists only when set.
       '';
     };
 
@@ -172,7 +172,11 @@ in
       };
 
       image_test = lib.mkIf (cfg.smokeTest != null) {
-        description = "Run smoke tests against the container image, without credentials";
+        description =
+          if listens then
+            "Run smoke tests against the container image, without credentials"
+          else
+            "Run smoke tests, which must run the container image themselves, without credentials";
         packages = lib.optional listens pkgs.curl;
         exec = ''
           set -euo pipefail
