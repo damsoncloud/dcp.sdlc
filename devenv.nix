@@ -10,6 +10,7 @@ in
       p.bats-assert
       p.bats-support
     ]))
+    pkgs.jq
     pkgs.shellcheck
     # keep-sorted end
   ];

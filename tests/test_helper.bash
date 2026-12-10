@@ -55,3 +55,14 @@ assert_shellcheck() {
     assert_success
   done
 }
+
+# Print the `run` script of the step with the given id in a workflow or composite action file, without the indentation of its block
+step_script() {
+  awk -v id="$2" '
+    !found && $0 ~ "^ *(- )?id: " id "$" { found = 1; next }
+    found && !indent && /^ *run: \|$/ { match($0, /^ */); indent = RLENGTH; next }
+    indent {
+      if ($0 !~ /^ *$/ && match($0, /^ */) && RLENGTH <= indent) exit
+      print substr($0, indent + 3)
+    }' "$1"
+}

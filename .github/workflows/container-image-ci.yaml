@@ -1,8 +1,11 @@
 name: Container image CI
 
 # Builds, smoke-tests and scans the container image of a repository using the devenvbase `container-image` module.
-# Callers must grant `contents: read` and `security-events: write`, plus `actions: read` in private repositories, which the code scanning
-# upload needs there. The workflow declares no permissions of its own, as a reusable workflow fails when it requests more than its caller grants.
+# Private repositories can upload SARIF reports to GitHub code scanning only with GitHub Code Security; without it, they set `upload_sarif` to false.
+# Permissions callers must grant, as the workflow declares none of its own and a reusable workflow fails when it requests more than its caller grants:
+# - `contents: read`,
+# - `security-events: write` when `upload_sarif` is true,
+# - `actions: read` when `upload_sarif` is true in a private repository.
 
 on:
   workflow_call:
@@ -19,12 +22,21 @@ on:
         description: "'true' saves the Nix store cache, 'false' only restores it, empty saves it only on the default branch"
         type: string
         default: ''
+      upload_sarif:
+        description: Upload the SARIF report of the scan, which runs either way, to GitHub code scanning; private repositories need GitHub Code Security for it
+        type: boolean
+        default: true
+      skip_devenv_test:
+        description: Skip `devenv test`, e.g. when another job of the caller already runs it
+        type: boolean
+        default: false
 
 jobs:
   container-image:
     runs-on: ubuntu-latest
     env:
       FORCE_COLOR: '0'
+      SARIF_REPORT: trivy.sarif
 
     steps:
       - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
@@ -34,6 +46,7 @@ jobs:
           cache_nix_store_save: ${{ inputs.cache_nix_store_save }}
           free_disk_space: 'true'
           github_access_token: ${{ github.token }}
+          skip_devenv_test: ${{ inputs.skip_devenv_test }}
 
       - name: Build the container image
         shell: devenv shell bash -- -e {0}
@@ -50,14 +63,17 @@ jobs:
 
       - name: Scan the container image for vulnerabilities
         shell: devenv shell bash -- -e {0}
-        run: image_scan trivy.sarif
+        env:
+          # Without an upload, no SARIF report is written, which spares Trivy a second scan
+          SARIF_FILE: ${{ inputs.upload_sarif && env.SARIF_REPORT || '' }}
+        run: image_scan ${SARIF_FILE:+"$SARIF_FILE"}
 
       # Pull requests from forks get a read-only token, which cannot upload results
       - if: >-
-          ${{ !cancelled() && hashFiles('trivy.sarif') != ''
+          ${{ !cancelled() && inputs.upload_sarif && hashFiles(env.SARIF_REPORT) != ''
           && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         name: Upload the vulnerability scan results to GitHub code scanning
         uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: trivy.sarif
+          sarif_file: ${{ env.SARIF_REPORT }}
           category: image-build
