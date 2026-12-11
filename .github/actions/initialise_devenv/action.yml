@@ -135,7 +135,7 @@ runs:
         key: podman-${{ runner.os }}-${{ hashFiles(inputs.cache_podman_key_files) }}
 
     - name: Initialise Cachix caches
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         name: devenv
         extraPullNames: cachix, nixpkgs-python, nixpkgs-terraform
