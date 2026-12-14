@@ -59,6 +59,7 @@ When a repository enables Python with `languages.python.enable = true`, devenvba
 * Python version `3.14.8`, from the `nixpkgs-python` input,
 * uv, with `uv sync` on shell entry,
 * `devenv test` running the git hooks only after `uv sync` finished.
+* a `.venv` link to the project's venv, which editors such as VS Code's Python extension find on their own, unless the repository has a real `.venv`.
 
 Python dependencies, including `mypy`, `pytest` and `pytest-cov` as development dependencies, belong to the project's `pyproject.toml`. Tests must reach at least 90% line
 and branch coverage, configured in `pyproject.toml`, e.g.:
