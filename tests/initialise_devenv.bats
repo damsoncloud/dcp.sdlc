@@ -17,3 +17,12 @@ default_devenv_version() {
   run grep -E "${pattern//./\\.}" "$ACTION"
   assert_success
 }
+
+@test "devenv test runs before authenticating to Google Cloud" {
+  local test_line auth_line
+  test_line=$(grep -n '^      run: devenv test$' "$ACTION" | cut -d: -f1)
+  auth_line=$(grep -n '^      uses: google-github-actions/auth@' "$ACTION" | cut -d: -f1)
+  assert [ -n "$test_line" ]
+  assert [ -n "$auth_line" ]
+  assert [ "$test_line" -lt "$auth_line" ]
+}

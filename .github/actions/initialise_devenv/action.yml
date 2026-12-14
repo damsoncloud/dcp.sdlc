@@ -13,7 +13,7 @@ description: >
     - configures most common cachix public binary caches (python, terraform, devenv)
     - installs devenv.sh (version pinned to `devenv_version` input value), from its store path in the devenv Cachix cache for the versions
       and architectures listed in the step, otherwise from its flake
-    - executes `devenv test` command if `skip_devenv_test` is set to `'false'` (defaults to `'false'`)
+    - executes `devenv test` command if `skip_devenv_test` is set to `'false'` (defaults to `'false'`), without Google Cloud credentials
     - authenticates to Google Cloud Platform (for example for Terraform) if `gcp_workload_identity_provider` is set.
       GCP access token scopes can be provided in a string variable `gcp_access_token_scopes` (defaults to `'https://www.googleapis.com/auth/cloud-platform'`).
 
@@ -155,6 +155,18 @@ runs:
         esac
         nix profile add --accept-flake-config "$installable"
 
+    - name: Fix AppArmor profile for podman
+      run: |
+        sudo sed -Ei 's!^profile podman /usr/bin/podman !profile podman /nix/store/*-podman-*/bin/podman !' /etc/apparmor.d/podman
+        sudo systemctl reload apparmor.service
+      shell: bash
+
+    # Before authenticating, so that unit tests relying on Google Cloud credentials instead of mocks fail in CI
+    - if: ${{ inputs.skip_devenv_test != 'true' }}
+      name: Build the devenv shell, execute unit tests, run any pre-commit hooks
+      run: devenv test
+      shell: bash
+
     - if: ${{ inputs.gcp_workload_identity_provider != '' }}
       name: Authenticate to Google Cloud Platform
       id: gcp-auth
@@ -163,14 +175,3 @@ runs:
         workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
         service_account: ${{ inputs.gcp_service_account }}
         access_token_scopes: ${{ inputs.gcp_access_token_scopes }}
-
-    - name: Fix AppArmor profile for podman
-      run: |
-        sudo sed -Ei 's!^profile podman /usr/bin/podman !profile podman /nix/store/*-podman-*/bin/podman !' /etc/apparmor.d/podman
-        sudo systemctl reload apparmor.service
-      shell: bash
-
-    - if: ${{ inputs.skip_devenv_test != 'true' }}
-      name: Build the devenv shell, execute unit tests, run any pre-commit hooks
-      run: devenv test
-      shell: bash
