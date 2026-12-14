@@ -63,7 +63,7 @@ ignore:
 
 [`initialise_devenv`](.github/actions/initialise_devenv/action.yml) prepares a GitHub Actions runner: it checks out the repository, installs Nix and devenv, configures the public
 Cachix caches and runs `devenv test`. Optionally it frees disk space by deleting the runner's tool cache, caches the Nix store and Podman images and authenticates to Google Cloud
-with Workload Identity Federation. See the action's description and inputs for details.
+with Workload Identity Federation, after `devenv test`, so unit tests cannot depend on Google Cloud credentials. See the action's description and inputs for details.
 
 Subsequent steps run commands in the devenv shell with `shell: devenv shell bash -- -e {0}`.
 
