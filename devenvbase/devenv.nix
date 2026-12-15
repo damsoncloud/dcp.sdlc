@@ -75,6 +75,10 @@ in
     keep-sorted.enable = true;
     pretty-format-json.enable = true;
     ruff.enable = true;
+    ruff-format = {
+      enable = true;
+      after = [ "ruff" ];
+    };
     shellcheck.enable = true;
     terraform-format.enable = true;
     terraform-validate.enable = true;

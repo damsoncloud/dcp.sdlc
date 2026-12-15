@@ -37,7 +37,7 @@ Settings below are defaults: a repository's own `devenv.nix` can override them.
   | Shell | `shellcheck` |
   | Containers | `hadolint` on `Dockerfile`, `Containerfile` and their variants, e.g. `app.Containerfile` |
   | Nix | `nixfmt` |
-  | Python | `ruff`, `mypy` (the project's venv mypy with uv, so plugins such as `pydantic.mypy` apply) |
+  | Python | `ruff`, `ruff-format` (after `ruff`), `mypy` (the project's venv mypy with uv, so plugins such as `pydantic.mypy` apply) |
   | Terraform | `terraform-format`, `terraform-validate` |
 
 * Scripts:
