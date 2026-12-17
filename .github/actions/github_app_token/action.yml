@@ -1,0 +1,137 @@
+name: Create a GitHub App installation token
+description: >
+  Creates an installation token of a GitHub App whose private key is a Cloud KMS key, so the key never leaves Cloud KMS and is never a secret of the
+  calling repository. Authenticates to Google Cloud with Workload Identity Federation, signs the App's JSON Web Token (RS256) with the key version and
+  exchanges it for an installation token restricted to the given repositories and permissions. Runs without Nix or devenv, using curl, jq and
+  OpenSSL of the runner. The job must grant `id-token: write`. Installation tokens expire after an hour; revoke the token once it is no longer needed.
+
+inputs:
+  app_id:
+    description: ID or client ID of the GitHub App
+    required: true
+  kms_key_version:
+    description: >
+      Resource name of the Cloud KMS key version holding the App's private key, as
+      `projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<version>`, with an RSA PKCS#1 v1.5 SHA-256
+      signing algorithm
+    required: true
+  gcp_workload_identity_provider:
+    description: Full identifier of the Workload Identity provider trusting the workflow
+    required: true
+  gcp_service_account:
+    description: Email of the service account allowed to sign with the key version, impersonated through the Workload Identity provider
+    required: true
+  owner:
+    description: Organisation or user the App is installed on
+    required: false
+    default: ${{ github.repository_owner }}
+  repositories:
+    description: Names of the repositories, without the owner, the token is restricted to, separated by commas or whitespace; empty for all repositories of the installation
+    required: false
+    default: ''
+  permissions:
+    description: >
+      JSON object of the permissions the token is restricted to, e.g. `{"contents": "read"}`, which cannot exceed the App's permissions; empty for all
+      permissions of the App
+    required: false
+    default: ''
+  github_api_url:
+    description: URL of the GitHub REST API
+    required: false
+    default: ${{ github.api_url }}
+
+outputs:
+  token:
+    description: Installation token, masked in the logs
+    value: ${{ steps.token.outputs.token }}
+  installation_id:
+    description: ID of the App's installation on the owner
+    value: ${{ steps.token.outputs.installation_id }}
+  expires_at:
+    description: Expiry of the token as an ISO 8601 timestamp
+    value: ${{ steps.token.outputs.expires_at }}
+
+runs:
+  using: composite
+  steps:
+    - name: Authenticate to Google Cloud Platform
+      id: gcp-auth
+      uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
+        service_account: ${{ inputs.gcp_service_account }}
+        token_format: access_token
+        access_token_lifetime: 300s
+        # Only the access token is needed, so no credentials file is left in the workspace of the calling job
+        create_credentials_file: 'false'
+        export_environment_variables: 'false'
+
+    - id: token
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app_id }}
+        GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+        GITHUB_API_URL: ${{ inputs.github_api_url }}
+        KMS_KEY_VERSION: ${{ inputs.kms_key_version }}
+        OWNER: ${{ inputs.owner }}
+        PERMISSIONS: ${{ inputs.permissions }}
+        REPOSITORIES: ${{ inputs.repositories }}
+      run: |
+        set -euo pipefail
+        if [ -n "$PERMISSIONS" ] && ! jq -e 'type == "object"' <<< "$PERMISSIONS" >/dev/null 2>&1; then
+          echo "::error::Input permissions must be a JSON object, not '$PERMISSIONS'"
+          exit 1
+        fi
+
+        base64url() {
+          tr '+/' '-_' | tr -d '=\n'
+        }
+
+        # Call an API, storing the response body in $response, and fail with the error message of the response unless the status is 2xx
+        api() {
+          local action=$1 output status
+          shift
+          if ! output=$(curl --silent --show-error --write-out '\n%{http_code}' "$@"); then
+            echo "::error::$action failed: no response"
+            exit 1
+          fi
+          status=${output##*$'\n'}
+          response=${output%$'\n'*}
+          if [[ $status != 2?? ]]; then
+            echo "::error::$action failed with HTTP $status: $(jq -r '.error.message // .message // empty' <<< "$response" 2>/dev/null || printf '%s' "$response")"
+            exit 1
+          fi
+        }
+
+        github_headers=(--header "Accept: application/vnd.github+json" --header "X-GitHub-Api-Version: 2022-11-28")
+
+        # Issued in the past against clock drift and valid for less than GitHub's 10-minute maximum
+        now=$(date +%s)
+        header=$(printf '{"alg":"RS256","typ":"JWT"}' | openssl base64 -A | base64url)
+        payload=$(jq -cn --arg iss "$APP_ID" --argjson now "$now" '{iat: ($now - 60), exp: ($now + 540), iss: ($iss | tonumber? // $iss)}' \
+          | openssl base64 -A | base64url)
+        digest=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -binary | openssl base64 -A)
+        api "Signing the JSON Web Token with $KMS_KEY_VERSION" --request POST \
+          --header "Authorization: Bearer $GCP_ACCESS_TOKEN" --header "Content-Type: application/json" \
+          --data "$(jq -cn --arg digest "$digest" '{digest: {sha256: $digest}}')" \
+          "https://cloudkms.googleapis.com/v1/$KMS_KEY_VERSION:asymmetricSign"
+        jwt="$header.$payload.$(jq -r .signature <<< "$response" | base64url)"
+        echo "::add-mask::$jwt"
+
+        api "Finding the installation of GitHub App $APP_ID on $OWNER" "${github_headers[@]}" --header "Authorization: Bearer $jwt" \
+          "$GITHUB_API_URL/users/$OWNER/installation"
+        installation_id=$(jq -r .id <<< "$response")
+
+        api "Creating an installation token of GitHub App $APP_ID" --request POST "${github_headers[@]}" --header "Authorization: Bearer $jwt" \
+          --data "$(jq -cn --arg repositories "$REPOSITORIES" --arg permissions "$PERMISSIONS" '
+            {repositories: [$repositories | splits("[\\s,]+") | select(. != "")]}
+            | if .repositories == [] then {} else . end
+            | if $permissions == "" then . else .permissions = ($permissions | fromjson) end')" \
+          "$GITHUB_API_URL/app/installations/$installation_id/access_tokens"
+        token=$(jq -r .token <<< "$response")
+        echo "::add-mask::$token"
+        {
+          echo "token=$token"
+          echo "installation_id=$installation_id"
+          echo "expires_at=$(jq -r .expires_at <<< "$response")"
+        } >> "$GITHUB_OUTPUT"
