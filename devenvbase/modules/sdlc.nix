@@ -29,11 +29,7 @@ in
         set -euo pipefail
         version="''${1:-$(dcp_sdlc_latest)}"
         cd "$DEVENV_ROOT"
-        mapfile -t files < <(git ls-files devenv.yaml '.github/workflows/*.yaml' '.github/workflows/*.yml')
-        sed -i -E \
-          -e 's#(${repository}/\.github/[^@[:space:]]+)@[^[:space:]]+#\1@'"$version"'#g' \
-          -e 's#(github:${repository})(/[^?[:space:]]+)?\?dir=${devenvbase}#\1/'"$version"'?dir=${devenvbase}#g' \
-          "''${files[@]}"
+        ${../scripts/dcp_sdlc_pin.sh} "$version"
         devenv update ${devenvbase} >&2
         echo "$version"
       '';

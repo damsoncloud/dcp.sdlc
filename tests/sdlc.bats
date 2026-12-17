@@ -6,42 +6,6 @@ setup() {
   stub devenv
 }
 
-# Serve the given releases from a local repository instead of the dcp.sdlc GitHub repository
-publish_releases() {
-  local upstream="$BATS_TEST_TMPDIR/upstream"
-  git init --quiet --bare "$upstream"
-  git config --global url."$upstream".insteadOf "https://github.com/$DCP_SDLC_REPOSITORY"
-  (
-    git clone --quiet "$upstream" "$BATS_TEST_TMPDIR/releases"
-    cd "$BATS_TEST_TMPDIR/releases" || exit
-    if (($#)); then
-      tag_versions "$@"
-      git push --quiet origin --tags
-    fi
-  )
-}
-
-devenv_yaml() {
-  cat <<EOF
-inputs:
-  $DCP_SDLC_DEVENVBASE:
-    url: github:$DCP_SDLC_REPOSITORY$1?dir=$DCP_SDLC_DEVENVBASE
-    flake: false
-EOF
-}
-
-workflow() {
-  cat <<EOF
-jobs:
-  ci:
-    uses: $DCP_SDLC_REPOSITORY/.github/workflows/container-image-ci.yaml@$1
-  check:
-    steps:
-      - uses: actions/checkout@v5
-      - uses: $DCP_SDLC_REPOSITORY/.github/actions/initialise_devenv@$1
-EOF
-}
-
 @test "scripts pass shellcheck" {
   assert_shellcheck dcp_sdlc_version dcp_sdlc_latest dcp_sdlc_upgrade dcp_sdlc_upgrade_pr
   run shellcheck "$BATS_TEST_DIRNAME"/../devenvbase/scripts/dcp_sdlc_*.sh

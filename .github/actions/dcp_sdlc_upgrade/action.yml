@@ -1,0 +1,55 @@
+name: Upgrade dcp.sdlc
+description: >
+  Upgrades the repository checked out at `path` to a dcp.sdlc release, the latest by default, like the `dcp_sdlc_upgrade_pr` devenv script without
+  testing, committing or pushing: pins the devenvbase input of `devenv.yaml` and all GitHub Actions references to the release with the script behind
+  `dcp_sdlc_upgrade`, and updates all devenv inputs with `devenv update`, without entering the devenv shell. Leaves the changes in the working tree.
+  Requires devenv, e.g. installed by the `initialise_devenv` action.
+
+inputs:
+  path:
+    description: Path of the repository to upgrade
+    required: false
+    default: .
+  version:
+    description: dcp.sdlc release to upgrade to; empty for the latest release
+    required: false
+    default: ''
+  repository:
+    description: dcp.sdlc repository as owner/name
+    required: false
+    default: damsoncloud/dcp.sdlc
+
+outputs:
+  current:
+    description: Release the repository was pinned to before the upgrade
+    value: ${{ steps.upgrade.outputs.current }}
+  version:
+    description: Release the repository is pinned to after the upgrade
+    value: ${{ steps.upgrade.outputs.version }}
+  changed:
+    description: "'true' when the upgrade changed tracked files, 'false' otherwise"
+    value: ${{ steps.upgrade.outputs.changed }}
+
+runs:
+  using: composite
+  steps:
+    - id: upgrade
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        DCP_SDLC_DEVENVBASE: devenvbase
+        DCP_SDLC_REPOSITORY: ${{ inputs.repository }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        scripts="$GITHUB_ACTION_PATH/../../../$DCP_SDLC_DEVENVBASE/scripts"
+        export DEVENV_ROOT=$PWD
+        current=$("$scripts/dcp_sdlc_version.sh")
+        version=${VERSION:-$("$scripts/dcp_sdlc_latest.sh")}
+        "$scripts/dcp_sdlc_pin.sh" "$version"
+        devenv update
+        {
+          echo "current=$current"
+          echo "version=$version"
+          echo "changed=$(git diff --quiet && echo false || echo true)"
+        } >> "$GITHUB_OUTPUT"
