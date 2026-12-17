@@ -93,11 +93,12 @@ once the condition clears. Issues match by label, and optionally by exact title,
 `repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository` defaults to
 `damsoncloud/dcp.sdlc`.
 
-[`github_app_token`](.github/actions/github_app_token/action.yml) creates an installation token of a GitHub App whose private key is imported into Cloud KMS, so the key is
-never a secret of the calling repository. It authenticates to Google Cloud with Workload Identity Federation, signs the App's JSON Web Token with the `kms_key_version` and
-exchanges it for a token restricted to the `repositories` and `permissions`, by default all of the installation's. The key version needs an RSA PKCS#1 v1.5 SHA-256 signing
-algorithm, e.g. `RSA_SIGN_PKCS1_2048_SHA256`, and the `gcp_service_account` the `roles/cloudkms.signer` role on it. The job grants `id-token: write`. Unlike the token of
-`actions/create-github-app-token`, the token is not revoked when the job ends: revoke it once it is no longer needed, as it is valid for an hour.
+[`github_app_token`](.github/actions/github_app_token/action.yml) creates an installation token of a GitHub App whose private key is imported into Cloud KMS, so the key is never a
+secret of the calling repository. It authenticates to Google Cloud with Workload Identity Federation, signs the App's JSON Web Token with the `kms_key_version` and exchanges it for
+a token restricted to the `repositories`, by default the current repository, and the `permissions`. Only `*` gives all repositories of the installation or all permissions of the
+App, so an empty or unset value never widens the token. The key version needs an RSA PKCS#1 v1.5 SHA-256 signing algorithm, e.g. `RSA_SIGN_PKCS1_2048_SHA256`, and the
+`gcp_service_account` the `roles/cloudkms.signer` role on the key. The job grants `id-token: write`. Unlike the token of `actions/create-github-app-token`, the token is not revoked
+when the job ends: revoke it once it is no longer needed, as it is valid for an hour.
 
 ```yaml
 - id: app-token

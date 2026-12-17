@@ -3,7 +3,9 @@
 setup() {
   load test_helper
   common_setup
+  REQUEST_SCRIPT="$BATS_TEST_TMPDIR/request.sh"
   SCRIPT="$BATS_TEST_TMPDIR/github_app_token.sh"
+  step_script "$BATS_TEST_DIRNAME/../.github/actions/github_app_token/action.yml" request >"$REQUEST_SCRIPT"
   step_script "$BATS_TEST_DIRNAME/../.github/actions/github_app_token/action.yml" token >"$SCRIPT"
 
   export KEY="$BATS_TEST_TMPDIR/key.pem"
@@ -42,7 +44,8 @@ printf "%s\n%s" "$body" "$status"'
 
   export APP_ID=123456 GCP_ACCESS_TOKEN=ya29.example GITHUB_API_URL=https://api.github.com OWNER=example \
     KMS_KEY_VERSION=projects/example/locations/europe-west4/keyRings/example/cryptoKeys/github-app/cryptoKeyVersions/1 \
-    PERMISSIONS="" REPOSITORIES="" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/github_output"
+    GITHUB_REPOSITORY=example/current REPOSITORIES="" PERMISSIONS='{"contents": "read"}' \
+    BODY='{"repositories":["repository-a"],"permissions":{"contents":"write"}}' GITHUB_OUTPUT="$BATS_TEST_TMPDIR/github_output"
   touch "$GITHUB_OUTPUT"
 }
 
@@ -59,16 +62,57 @@ base64url_decode() {
   openssl base64 -d -A <<< "$value"
 }
 
-@test "the script passes shellcheck" {
-  run shellcheck --shell=bash "$SCRIPT"
+@test "the scripts pass shellcheck" {
+  run shellcheck --shell=bash "$REQUEST_SCRIPT" "$SCRIPT"
   assert_success
 }
 
-@test "permissions must be a JSON object" {
-  PERMISSIONS='contents: write' run bash "$SCRIPT"
+@test "an empty repositories restricts the token to the current repository" {
+  run bash "$REQUEST_SCRIPT"
+  assert_success
+  assert_equal "$(cat "$GITHUB_OUTPUT")" 'body={"repositories":["current"],"permissions":{"contents":"read"}}'
+}
+
+@test "restricts the token to the repositories and permissions" {
+  REPOSITORIES=$'repository-a, repository-b\nrepository-c' PERMISSIONS='{"contents": "write", "pull_requests": "write"}' run bash "$REQUEST_SCRIPT"
+  assert_success
+  assert_equal "$(cat "$GITHUB_OUTPUT")" \
+    'body={"repositories":["repository-a","repository-b","repository-c"],"permissions":{"contents":"write","pull_requests":"write"}}'
+}
+
+@test "only '*' gives all repositories of the installation and all permissions of the App" {
+  REPOSITORIES=' * ' PERMISSIONS='*' run bash "$REQUEST_SCRIPT"
+  assert_success
+  assert_equal "$(cat "$GITHUB_OUTPUT")" 'body={}'
+}
+
+@test "repositories made only of separators fail" {
+  REPOSITORIES=' , ' run bash "$REQUEST_SCRIPT"
   assert_failure
-  assert_output --partial "Input permissions must be a JSON object, not 'contents: write'"
-  assert_equal "$(cat "$STUBS/curl.calls")" ""
+  assert_output "::error::Input repositories must name at least one repository or be '*', not ' , '"
+  assert_equal "$(cat "$GITHUB_OUTPUT")" ""
+}
+
+@test "a multi-line input is escaped in the error" {
+  REPOSITORIES=$'repository-a\r\n*' run bash "$REQUEST_SCRIPT"
+  assert_failure
+  assert_output "::error::Input repositories must be '*' alone for all repositories of the installation, not 'repository-a%0D%0A*'"
+}
+
+@test "'*' must be the only repository" {
+  REPOSITORIES='*, repository-a' run bash "$REQUEST_SCRIPT"
+  assert_failure
+  assert_output "::error::Input repositories must be '*' alone for all repositories of the installation, not '*, repository-a'"
+}
+
+@test "permissions must be a non-empty JSON object or '*'" {
+  local permissions
+  for permissions in '' 'contents: write' '{}' '["contents"]'; do
+    PERMISSIONS=$permissions run bash "$REQUEST_SCRIPT"
+    assert_failure
+    assert_output "::error::Input permissions must be a non-empty JSON object or '*', not '$permissions'"
+  done
+  assert_equal "$(cat "$GITHUB_OUTPUT")" ""
 }
 
 @test "signs the token with the key version through the Cloud KMS API" {
@@ -101,23 +145,16 @@ base64url_decode() {
   assert_output --partial '"iss":"Iv23liExample"'
 }
 
-@test "creates a token of the owner's installation for all its repositories and the App's permissions" {
+@test "creates a token of the owner's installation with the validated request" {
   run bash "$SCRIPT"
   assert_success
   run grep -oE 'https://api\.github\.com/[^ ]+' "$STUBS/curl.calls"
   assert_output "https://api.github.com/users/example/installation
 https://api.github.com/app/installations/123/access_tokens"
-  assert_equal "$(tail -n 1 "$STUBS/curl.data")" "{}"
+  assert_equal "$(tail -n 1 "$STUBS/curl.data")" "$BODY"
   assert_equal "$(cat "$GITHUB_OUTPUT")" "token=ghs_example
 installation_id=123
 expires_at=2023-11-14T23:13:20Z"
-}
-
-@test "restricts the token to the repositories and permissions" {
-  REPOSITORIES=$'repository-a, repository-b\nrepository-c' PERMISSIONS='{"contents": "write", "pull_requests": "write"}' run bash "$SCRIPT"
-  assert_success
-  assert_equal "$(tail -n 1 "$STUBS/curl.data")" \
-    '{"repositories":["repository-a","repository-b","repository-c"],"permissions":{"contents":"write","pull_requests":"write"}}'
 }
 
 @test "masks the JSON Web Token and the installation token" {
@@ -147,6 +184,13 @@ expires_at=2023-11-14T23:13:20Z"
   assert_failure
   assert_line --partial "failed with HTTP 422: The permissions requested are not granted to this installation."
   assert_equal "$(cat "$GITHUB_OUTPUT")" ""
+}
+
+@test "a multi-line error response which is not JSON is escaped in the error" {
+  stub curl 'printf "Bad gateway: 100%% down\nRetry later\n502"'
+  run bash "$SCRIPT"
+  assert_failure
+  assert_output "::error::Signing the JSON Web Token with $KMS_KEY_VERSION failed with HTTP 502: Bad gateway: 100%25 down%0ARetry later"
 }
 
 @test "a request without a response fails" {

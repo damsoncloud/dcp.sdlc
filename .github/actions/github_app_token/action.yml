@@ -26,15 +26,16 @@ inputs:
     required: false
     default: ${{ github.repository_owner }}
   repositories:
-    description: Names of the repositories, without the owner, the token is restricted to, separated by commas or whitespace; empty for all repositories of the installation
+    description: >
+      Names of the repositories, without the owner, the token is restricted to, separated by commas or whitespace; `*` for all repositories of the
+      installation; empty for the current repository
     required: false
     default: ''
   permissions:
     description: >
-      JSON object of the permissions the token is restricted to, e.g. `{"contents": "read"}`, which cannot exceed the App's permissions; empty for all
+      JSON object of the permissions the token is restricted to, e.g. `{"contents": "read"}`, which cannot exceed the App's permissions; `*` for all
       permissions of the App
-    required: false
-    default: ''
+    required: true
   github_api_url:
     description: URL of the GitHub REST API
     required: false
@@ -54,6 +55,40 @@ outputs:
 runs:
   using: composite
   steps:
+    # Validates the inputs before authenticating, so an invalid scope fails without any API call
+    - id: request
+      shell: bash
+      env:
+        PERMISSIONS: ${{ inputs.permissions }}
+        REPOSITORIES: ${{ inputs.repositories }}
+      run: |
+        set -euo pipefail
+        # Fail with a workflow error command, escaping the characters which would end or alter it
+        error() {
+          local message=${1//'%'/%25}
+          message=${message//$'\r'/%0D}
+          echo "::error::${message//$'\n'/%0A}"
+          exit 1
+        }
+
+        if [ -z "$REPOSITORIES" ]; then
+          REPOSITORIES=${GITHUB_REPOSITORY#*/}
+        fi
+        repositories=$(jq -cn --arg repositories "$REPOSITORIES" '[$repositories | splits("[\\s,]+") | select(. != "")]')
+        if [ "$repositories" = '[]' ]; then
+          error "Input repositories must name at least one repository or be '*', not '$REPOSITORIES'"
+        fi
+        if [ "$repositories" != '["*"]' ] && jq -e 'any(. == "*")' <<< "$repositories" >/dev/null; then
+          error "Input repositories must be '*' alone for all repositories of the installation, not '$REPOSITORIES'"
+        fi
+        if [ "$PERMISSIONS" != '*' ] && ! jq -e 'type == "object" and length > 0' <<< "$PERMISSIONS" >/dev/null 2>&1; then
+          error "Input permissions must be a non-empty JSON object or '*', not '$PERMISSIONS'"
+        fi
+        jq -rn --argjson repositories "$repositories" --arg permissions "$PERMISSIONS" '
+          (if $repositories == ["*"] then {} else {repositories: $repositories} end)
+          + (if $permissions == "*" then {} else {permissions: ($permissions | fromjson)} end)
+          | "body=\(tojson)"' >> "$GITHUB_OUTPUT"
+
     - name: Authenticate to Google Cloud Platform
       id: gcp-auth
       uses: google-github-actions/auth@v3
@@ -70,18 +105,20 @@ runs:
       shell: bash
       env:
         APP_ID: ${{ inputs.app_id }}
+        BODY: ${{ steps.request.outputs.body }}
         GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
         GITHUB_API_URL: ${{ inputs.github_api_url }}
         KMS_KEY_VERSION: ${{ inputs.kms_key_version }}
         OWNER: ${{ inputs.owner }}
-        PERMISSIONS: ${{ inputs.permissions }}
-        REPOSITORIES: ${{ inputs.repositories }}
       run: |
         set -euo pipefail
-        if [ -n "$PERMISSIONS" ] && ! jq -e 'type == "object"' <<< "$PERMISSIONS" >/dev/null 2>&1; then
-          echo "::error::Input permissions must be a JSON object, not '$PERMISSIONS'"
+        # Fail with a workflow error command, escaping the characters which would end or alter it
+        error() {
+          local message=${1//'%'/%25}
+          message=${message//$'\r'/%0D}
+          echo "::error::${message//$'\n'/%0A}"
           exit 1
-        fi
+        }
 
         base64url() {
           tr '+/' '-_' | tr -d '=\n'
@@ -92,14 +129,12 @@ runs:
           local action=$1 output status
           shift
           if ! output=$(curl --silent --show-error --write-out '\n%{http_code}' "$@"); then
-            echo "::error::$action failed: no response"
-            exit 1
+            error "$action failed: no response"
           fi
           status=${output##*$'\n'}
           response=${output%$'\n'*}
           if [[ $status != 2?? ]]; then
-            echo "::error::$action failed with HTTP $status: $(jq -r '.error.message // .message // empty' <<< "$response" 2>/dev/null || printf '%s' "$response")"
-            exit 1
+            error "$action failed with HTTP $status: $(jq -r '.error.message // .message // empty' <<< "$response" 2>/dev/null || printf '%s' "$response")"
           fi
         }
 
@@ -123,10 +158,7 @@ runs:
         installation_id=$(jq -r .id <<< "$response")
 
         api "Creating an installation token of GitHub App $APP_ID" --request POST "${github_headers[@]}" --header "Authorization: Bearer $jwt" \
-          --data "$(jq -cn --arg repositories "$REPOSITORIES" --arg permissions "$PERMISSIONS" '
-            {repositories: [$repositories | splits("[\\s,]+") | select(. != "")]}
-            | if .repositories == [] then {} else . end
-            | if $permissions == "" then . else .permissions = ($permissions | fromjson) end')" \
+          --data "$BODY" \
           "$GITHUB_API_URL/app/installations/$installation_id/access_tokens"
         token=$(jq -r .token <<< "$response")
         echo "::add-mask::$token"
