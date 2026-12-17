@@ -7,10 +7,16 @@ setup() {
   step_script "$BATS_TEST_DIRNAME/../.github/actions/dcp_sdlc_targets/action.yml" targets >"$SCRIPT"
   publish_releases v1.0.0 v2.0.0
 
-  # Lists GH_REPOSITORIES through the --jq filter and serves each repository's devenv.yaml from GH_FILES, failing for GH_FAILING
+  # Lists GH_REPOSITORIES through the --jq filter, serves the head commit of each repository's default branch, <name>-sha, empty for GH_EMPTY, and
+  # its devenv.yaml at that commit from GH_FILES, failing for GH_FAILING
   # shellcheck disable=SC2016 # expanded by the stub
   stub gh '
 case "$1 $2" in
+  "api repos/"*)
+    name=${2#repos/example/}
+    name=${name%%/*}
+    if [ "$name" = "${GH_EMPTY:-}" ]; then echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
+    [ "$2" = "repos/example/$name/git/ref/heads/main" ] && [ "$3 $4" = "--jq .object.sha" ] && echo "$name-sha" ;;
   "api --paginate")
     while (($#)); do
       if [ "$1" = --jq ]; then printf "%s" "$GH_REPOSITORIES" | jq -c "$2"; fi
@@ -19,6 +25,7 @@ case "$1 $2" in
   "api --header")
     name=${4#repos/example/}
     name=${name%%/*}
+    [ "$4" = "repos/example/$name/contents/devenv.yaml?ref=$name-sha" ] || exit 1
     if [ "$name" = "${GH_FAILING:-}" ]; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
     if [ ! -f "$GH_FILES/$name" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     cat "$GH_FILES/$name" ;;
@@ -56,6 +63,7 @@ JSON
   run bash "$SCRIPT"
   assert_success
   assert_equal "$(cat "$GITHUB_OUTPUT")" 'repositories=["latest","outdated"]
+targets={"latest":{"base":"latest-sha","pinned":"v2.0.0"},"outdated":{"base":"outdated-sha","pinned":"v1.0.0"}}
 count=2
 version=v2.0.0'
   assert_equal "$(cat "$GITHUB_STEP_SUMMARY")" "### Repositories to upgrade to $DCP_SDLC_REPOSITORY v2.0.0
@@ -73,7 +81,7 @@ version=v2.0.0'
 @test "with_release selects only repositories pinned to an older release" {
   UPDATE_INPUTS=with_release run bash "$SCRIPT"
   assert_success
-  run head -n 2 "$GITHUB_OUTPUT"
+  run sed -n '1p;3p' "$GITHUB_OUTPUT"
   assert_output 'repositories=["outdated"]
 count=1'
   run grep '^| latest ' "$GITHUB_STEP_SUMMARY"
@@ -98,9 +106,11 @@ count=1'
 @test "selects nothing when no repository is pinned" {
   REPOSITORIES=unpinned run bash "$SCRIPT"
   assert_success
-  run head -n 2 "$GITHUB_OUTPUT"
+  run cat "$GITHUB_OUTPUT"
   assert_output 'repositories=[]
-count=0'
+targets={}
+count=0
+version=v2.0.0'
 }
 
 @test "a requested repository missing from the installation fails after the others are selected" {
@@ -120,6 +130,15 @@ count=0'
   assert_output 'repositories=["outdated"]'
   run grep '^| latest ' "$GITHUB_STEP_SUMMARY"
   assert_output "| latest |  | **failed**: gh: Server Error (HTTP 500) |"
+}
+
+@test "skips empty repositories" {
+  GH_EMPTY=outdated run bash "$SCRIPT"
+  assert_success
+  run head -n 1 "$GITHUB_OUTPUT"
+  assert_output 'repositories=["latest"]'
+  run grep '^| outdated ' "$GITHUB_STEP_SUMMARY"
+  assert_output "| outdated |  | skipped: empty |"
 }
 
 @test "update_inputs must be 'always' or 'with_release'" {

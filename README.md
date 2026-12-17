@@ -135,9 +135,9 @@ actions' descriptions and inputs for details.
 
 ## Reusable workflows
 
-The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` and `dcp-sdlc-upgrade.yaml` restore the Nix store cache, without saving
-it, unless input `cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
-with the same defaults.
+The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` and `dcp-sdlc-upgrade.yaml` restore the Nix store cache, without saving it,
+unless input `cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to
+[`initialise_devenv`](#composite-actions), with the same defaults.
 
 * [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, failing on vulnerabilities, and uploads the scan's SARIF
   report to GitHub code scanning unless input `upload_sarif` is `false`. It runs `devenv test` unless input `skip_devenv_test` is `true`. Permissions: `contents: read`, plus
@@ -155,12 +155,13 @@ with the same defaults.
 * [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) checks for a newer dcp.sdlc release, validates the upgrade without pushing it and keeps an upgrade issue up to
   date; it fails when the upgrade does not pass validation. Permissions: `contents: read`, `issues: write`.
 * [`dcp-sdlc-upgrade.yaml`](.github/workflows/dcp-sdlc-upgrade.yaml) upgrades the repositories of a GitHub App installation pinned to dcp.sdlc, see [Upgrades](#upgrades). Job
-  `targets` selects them, then for each repository, `upgrade` runs `dcp_sdlc_upgrade` with a read-only token, revoked before running the repository's code, and `publish` applies
-  the changes, refusing any but content changes to `devenv.yaml`, `devenv.lock` and `.github/workflows/`, and runs `sync_pull_request` with a token restricted to the repository. A
-  failed repository does not stop the others and fails the run. Inputs: the App's `app_id`, its key's `kms_key_version`, `gcp_workload_identity_provider` and `gcp_service_account`
-  as for [`github_app_token`](#composite-actions); `repositories`, empty for all; `update_inputs`, `always` to update the devenv inputs monthly even without a new release, or
-  `with_release`; `dry_run` to only report the changes; `opt_out_topic`, `branch`, `label` and `cache_nix_store`. The App needs `contents`, `pull_requests` and `workflows` write
-  permissions. Permissions: `contents: read`, `id-token: write`.
+  `targets` selects them, then for each repository, `checkout` checks it out with a read-only token, `upgrade` runs `dcp_sdlc_upgrade` without any token or `id-token: write`, as it
+  runs the repository's code, and `publish` applies the changes, refusing any but content changes to `devenv.yaml`, `devenv.lock` and `.github/workflows/`, and runs
+  `sync_pull_request` with a token restricted to the repository. A failed repository does not stop the others and fails the run. Inputs: the App's `app_id`, its key's
+  `kms_key_version`, `gcp_workload_identity_provider` and `gcp_service_account` as for [`github_app_token`](#composite-actions); `repositories`, empty for all; `update_inputs`,
+  `always` to update the devenv inputs monthly even without a new release, or `with_release`; `dry_run` to only report the changes; `opt_out_topic`, `branch`, `label` and
+  `cache_nix_store`. The App needs `contents`, `pull_requests` and `workflows` write permissions. Permissions: `contents: read`, `id-token: write`. The calling repository must be
+  private, as the run's artefacts, job summaries and logs contain the names and changes of the installation's private repositories.
 
 The container image release and scan workflows use `ghcr.io/<owner>/<repository>` in GitHub Packages by default. For a private image in Artifact Registry, set `registry_image` to
 the image path without a tag, and `gcp_workload_identity_provider` and `gcp_service_account` to the identity allowed to push and pull it.
@@ -323,9 +324,14 @@ permissions:
   contents: read
   id-token: write
 
+# A run waits for the previous one instead of racing it on the upgrade branches
+concurrency:
+  group: dcp-sdlc-upgrade
+  cancel-in-progress: false
+
 jobs:
   upgrade:
-    uses: damsoncloud/dcp.sdlc/.github/workflows/dcp-sdlc-upgrade.yaml@v2.0.0
+    uses: damsoncloud/dcp.sdlc/.github/workflows/dcp-sdlc-upgrade.yaml@v2.13.0
     with:
       app_id: ${{ vars.APP_ID }}
       kms_key_version: ${{ vars.APP_KMS_KEY_VERSION }}

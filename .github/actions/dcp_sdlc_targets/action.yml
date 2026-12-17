@@ -1,9 +1,9 @@
 name: Select repositories to upgrade to the latest dcp.sdlc release
 description: >
   Selects the repositories of a GitHub App installation to upgrade to the latest dcp.sdlc release, without a checkout, Nix or devenv: reads each
-  repository's `devenv.yaml` on its default branch through the GitHub API and finds the release its devenvbase input is pinned to with the script behind
+  repository's `devenv.yaml` at the head of its default branch through the GitHub API and finds the release its devenvbase input is pinned to with the script behind
   `dcp_sdlc_version`. Skips archived repositories, repositories with the opt-out topic, without `devenv.yaml` or not pinned to dcp.sdlc and, with
-  `update_inputs: with_release`, repositories already pinned to the latest release. Writes the result for every repository to the job summary. Fails,
+  `update_inputs: with_release`, repositories already pinned to the latest release, as well as empty repositories. Writes the result for every repository to the job summary. Fails,
   after setting the outputs, when a repository cannot be read or a requested repository is not in the installation.
 
 inputs:
@@ -34,6 +34,11 @@ outputs:
   repositories:
     description: JSON array of the names of the selected repositories
     value: ${{ steps.targets.outputs.repositories }}
+  targets:
+    description: >
+      JSON object of the selected repositories, each with the `base` commit of its default branch, whose `devenv.yaml` was read, and the `pinned` release,
+      e.g. `{"repository": {"base": "<sha>", "pinned": "v1.0.0"}}`
+    value: ${{ steps.targets.outputs.targets }}
   count:
     description: Number of the selected repositories
     value: ${{ steps.targets.outputs.count }}
@@ -73,23 +78,30 @@ runs:
           --jq '.repositories[] | {name, full_name, archived, default_branch, topics: (.topics // [])}' | jq -s 'sort_by(.name)')
 
         workdir=$(mktemp -d)
-        selected=()
+        targets='{}'
         rows=()
         failed=0
+        # Set result to the skip reason for an API error with the given status in $workdir/error, or to the error, counting it as a failure
+        api_error() {
+          if grep -q "HTTP $1" "$workdir/error"; then
+            result="skipped: $2"
+          else
+            result="**failed**: $(head -n 1 "$workdir/error")"
+            failed=$((failed + 1))
+          fi
+        }
+
         while IFS=$'\t' read -r name full_name archived opted_out default_branch; do
           pinned=""
           if [ "$archived" = true ]; then
             result="skipped: archived"
           elif [ "$opted_out" = true ]; then
             result="skipped: opted out with topic \`$OPT_OUT_TOPIC\`"
-          elif ! gh api --header "Accept: application/vnd.github.raw+json" "repos/$full_name/contents/devenv.yaml?ref=$default_branch" \
+          elif ! base=$(gh api "repos/$full_name/git/ref/heads/$default_branch" --jq .object.sha 2>"$workdir/error"); then
+            api_error 409 empty
+          elif ! gh api --header "Accept: application/vnd.github.raw+json" "repos/$full_name/contents/devenv.yaml?ref=$base" \
             >"$workdir/devenv.yaml" 2>"$workdir/error"; then
-            if grep -q "HTTP 404" "$workdir/error"; then
-              result="skipped: no devenv.yaml"
-            else
-              result="**failed**: $(head -n 1 "$workdir/error")"
-              failed=$((failed + 1))
-            fi
+            api_error 404 "no devenv.yaml"
           else
             pinned=$(DEVENV_ROOT=$workdir "$scripts/dcp_sdlc_version.sh")
             if [ -z "$pinned" ]; then
@@ -98,7 +110,7 @@ runs:
               result="skipped: pinned to the latest release"
             else
               result=upgrade
-              selected+=("$name")
+              targets=$(jq -c --arg name "$name" --arg base "$base" --arg pinned "$pinned" '.[$name] = {base: $base, pinned: $pinned}' <<< "$targets")
             fi
           fi
           rows+=("| $name | $pinned | $result |")
@@ -112,8 +124,9 @@ runs:
         done < <(jq -r --argjson installed "$installed" '. - [$installed[].name] | .[]' <<< "$requested")
 
         {
-          echo "repositories=$(printf '%s\n' "${selected[@]}" | jq -Rnc '[inputs | select(. != "")]')"
-          echo "count=${#selected[@]}"
+          echo "repositories=$(jq -c 'keys' <<< "$targets")"
+          echo "targets=$targets"
+          echo "count=$(jq length <<< "$targets")"
           echo "version=$latest"
         } >> "$GITHUB_OUTPUT"
         {

@@ -1,10 +1,11 @@
 name: dcp.sdlc upgrade
 
 # Upgrades the repositories of a GitHub App installation pinned to dcp.sdlc to its latest release, updates all their devenv inputs and keeps one pull
-# request per repository with the changes. The App's private key is a Cloud KMS key, see the `github_app_token` action. Each job gets its own
-# installation token: `targets` reads all repositories, `upgrade` reads one repository and revokes its token before running the repository's code, and
-# `publish` writes to one repository without running its code, accepting only changes to the files an upgrade changes. Its commits trigger the
-# repository's CI, which validates the upgrade.
+# request per repository with the changes. The App's private key is a Cloud KMS key, see the `github_app_token` action. `targets` reads all repositories
+# and selects the commit to upgrade in each, which `checkout` checks out with its own installation token. `upgrade` runs the repository's code, so it
+# has neither an installation token nor `id-token: write`, which would let that code sign a new token, and gets the repository from `checkout`.
+# `publish` writes to one repository with its own token without running its code, taking only the patch from `upgrade` and accepting only changes to the
+# files an upgrade changes. Its commits trigger the repository's CI, which validates the upgrade.
 # Callers must grant `contents: read` and `id-token: write`.
 
 on:
@@ -71,6 +72,8 @@ jobs:
     outputs:
       count: ${{ steps.targets.outputs.count }}
       repositories: ${{ steps.targets.outputs.repositories }}
+      # Read by the other jobs instead of anything `upgrade` produces, except the patch
+      targets: ${{ steps.targets.outputs.targets }}
       version: ${{ steps.targets.outputs.version }}
 
     steps:
@@ -98,8 +101,8 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: gh api --method DELETE installation/token
 
-  upgrade:
-    name: upgrade (${{ matrix.repository }})
+  checkout:
+    name: checkout (${{ matrix.repository }})
     needs: targets
     # Also after a failure to check some repositories, to upgrade the others
     if: ${{ !cancelled() && needs.targets.outputs.count > 0 }}
@@ -110,13 +113,6 @@ jobs:
         repository: ${{ fromJSON(needs.targets.outputs.repositories) }}
 
     steps:
-      - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
-        with:
-          cache_nix_store: ${{ inputs.cache_nix_store }}
-          cache_nix_store_save: 'false'
-          github_access_token: ${{ github.token }}
-          skip_devenv_test: 'true'
-
       - id: token
         uses: damsoncloud/dcp.sdlc/.github/actions/github_app_token@v2
         with:
@@ -130,15 +126,57 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/${{ matrix.repository }}
+          ref: ${{ fromJSON(needs.targets.outputs.targets)[matrix.repository].base }}
           token: ${{ steps.token.outputs.token }}
           path: ${{ env.TARGET }}
           persist-credentials: false
 
       - if: ${{ always() && steps.token.outputs.token != '' }}
-        name: Revoke the GitHub App token before running the repository's code
+        name: Revoke the GitHub App token
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: gh api --method DELETE installation/token
+
+      - name: Pack the repository
+        run: tar --create --file "$RUNNER_TEMP/repository.tar" --directory "$TARGET" .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: repository-${{ matrix.repository }}
+          path: ${{ runner.temp }}/repository.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  upgrade:
+    name: upgrade (${{ matrix.repository }})
+    needs: [targets, checkout]
+    if: ${{ !cancelled() && needs.targets.outputs.count > 0 }}
+    runs-on: ubuntu-latest
+    # Runs the repository's code, which must not be able to sign a GitHub App token through Workload Identity Federation
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        repository: ${{ fromJSON(needs.targets.outputs.repositories) }}
+
+    steps:
+      - uses: damsoncloud/dcp.sdlc/.github/actions/initialise_devenv@v2
+        with:
+          cache_nix_store: ${{ inputs.cache_nix_store }}
+          cache_nix_store_save: 'false'
+          github_access_token: ${{ github.token }}
+          skip_devenv_test: 'true'
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: repository-${{ matrix.repository }}
+          path: ${{ runner.temp }}
+
+      - name: Unpack the repository
+        run: |
+          mkdir -p "$TARGET"
+          tar --extract --file "$RUNNER_TEMP/repository.tar" --directory "$TARGET"
 
       - id: upgrade
         uses: damsoncloud/dcp.sdlc/.github/actions/dcp_sdlc_upgrade@v2
@@ -148,12 +186,8 @@ jobs:
 
       - name: Save the changes
         working-directory: ${{ env.TARGET }}
-        env:
-          CURRENT: ${{ steps.upgrade.outputs.current }}
         run: |
           mkdir -p "$RUNNER_TEMP/upgrade"
-          git rev-parse HEAD > "$RUNNER_TEMP/upgrade/base"
-          echo "$CURRENT" > "$RUNNER_TEMP/upgrade/current"
           git diff --binary > "$RUNNER_TEMP/upgrade/patch"
 
       - uses: actions/upload-artifact@v7
@@ -161,6 +195,7 @@ jobs:
           name: upgrade-${{ matrix.repository }}
           path: ${{ runner.temp }}/upgrade
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     name: publish (${{ matrix.repository }})
@@ -179,12 +214,6 @@ jobs:
           name: upgrade-${{ matrix.repository }}
           path: ${{ runner.temp }}/upgrade
 
-      - id: upgrade
-        name: Read the upgrade
-        run: |
-          echo "base=$(cat "$RUNNER_TEMP/upgrade/base")" >> "$GITHUB_OUTPUT"
-          echo "current=$(cat "$RUNNER_TEMP/upgrade/current")" >> "$GITHUB_OUTPUT"
-
       - id: token
         uses: damsoncloud/dcp.sdlc/.github/actions/github_app_token@v2
         with:
@@ -199,7 +228,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/${{ matrix.repository }}
-          ref: ${{ steps.upgrade.outputs.base }}
+          ref: ${{ fromJSON(needs.targets.outputs.targets)[matrix.repository].base }}
           token: ${{ steps.token.outputs.token }}
           path: ${{ env.TARGET }}
           persist-credentials: false
@@ -259,7 +288,7 @@ jobs:
           branch: ${{ inputs.branch }}
           title: 'chore(deps): upgrade dcp.sdlc to ${{ needs.targets.outputs.version }} and update devenv inputs'
           body: |
-            Upgrades dcp.sdlc from ${{ steps.upgrade.outputs.current }} to [${{ needs.targets.outputs.version }}](https://github.com/damsoncloud/dcp.sdlc/releases/tag/${{ needs.targets.outputs.version }}) and updates all devenv inputs.
+            Upgrades dcp.sdlc from ${{ fromJSON(needs.targets.outputs.targets)[matrix.repository].pinned }} to [${{ needs.targets.outputs.version }}](https://github.com/damsoncloud/dcp.sdlc/releases/tag/${{ needs.targets.outputs.version }}) and updates all devenv inputs.
 
             Opened by the dcp.sdlc upgrade workflow, which updates this pull request with each run and closes it once the repository is up to date. Close it without merging to skip this dcp.sdlc release.
           label: ${{ inputs.label }}
