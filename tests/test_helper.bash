@@ -66,3 +66,41 @@ step_script() {
       print substr($0, indent + 3)
     }' "$1"
 }
+
+# Serve the given releases from a local repository instead of the dcp.sdlc GitHub repository
+publish_releases() {
+  local upstream="$BATS_TEST_TMPDIR/upstream"
+  git init --quiet --bare "$upstream"
+  git config --global url."$upstream".insteadOf "https://github.com/$DCP_SDLC_REPOSITORY"
+  (
+    git clone --quiet "$upstream" "$BATS_TEST_TMPDIR/releases"
+    cd "$BATS_TEST_TMPDIR/releases" || exit
+    if (($#)); then
+      tag_versions "$@"
+      git push --quiet origin --tags
+    fi
+  )
+}
+
+# Print a devenv.yaml with devenvbase pinned to the given ref path, e.g. /v1.0.0, or unpinned without one
+devenv_yaml() {
+  cat <<EOF
+inputs:
+  $DCP_SDLC_DEVENVBASE:
+    url: github:$DCP_SDLC_REPOSITORY$1?dir=$DCP_SDLC_DEVENVBASE
+    flake: false
+EOF
+}
+
+# Print a workflow referencing a dcp.sdlc reusable workflow and action at the given ref
+workflow() {
+  cat <<EOF
+jobs:
+  ci:
+    uses: $DCP_SDLC_REPOSITORY/.github/workflows/container-image-ci.yaml@$1
+  check:
+    steps:
+      - uses: actions/checkout@v5
+      - uses: $DCP_SDLC_REPOSITORY/.github/actions/initialise_devenv@$1
+EOF
+}

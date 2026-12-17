@@ -1,0 +1,128 @@
+name: Select repositories to upgrade to the latest dcp.sdlc release
+description: >
+  Selects the repositories of a GitHub App installation to upgrade to the latest dcp.sdlc release, without a checkout, Nix or devenv: reads each
+  repository's `devenv.yaml` on its default branch through the GitHub API and finds the release its devenvbase input is pinned to with the script behind
+  `dcp_sdlc_version`. Skips archived repositories, repositories with the opt-out topic, without `devenv.yaml` or not pinned to dcp.sdlc and, with
+  `update_inputs: with_release`, repositories already pinned to the latest release. Writes the result for every repository to the job summary. Fails,
+  after setting the outputs, when a repository cannot be read or a requested repository is not in the installation.
+
+inputs:
+  github_token:
+    description: >
+      Installation token of the GitHub App, valid for all repositories of the installation, with `contents: read` and `metadata: read`
+    required: true
+  repositories:
+    description: Names of the repositories to consider, without the owner, separated by commas or whitespace; empty for all repositories of the installation
+    required: false
+    default: ''
+  update_inputs:
+    description: >
+      'always' selects every pinned repository, so that its devenv inputs are updated even without a new dcp.sdlc release; 'with_release' selects only
+      repositories pinned to an older release
+    required: false
+    default: always
+  opt_out_topic:
+    description: Repository topic opting a repository out of the upgrades
+    required: false
+    default: dcp-sdlc-no-auto-upgrade
+  repository:
+    description: dcp.sdlc repository as owner/name
+    required: false
+    default: damsoncloud/dcp.sdlc
+
+outputs:
+  repositories:
+    description: JSON array of the names of the selected repositories
+    value: ${{ steps.targets.outputs.repositories }}
+  count:
+    description: Number of the selected repositories
+    value: ${{ steps.targets.outputs.count }}
+  version:
+    description: Latest dcp.sdlc release
+    value: ${{ steps.targets.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - id: targets
+      shell: bash
+      env:
+        DCP_SDLC_DEVENVBASE: devenvbase
+        DCP_SDLC_REPOSITORY: ${{ inputs.repository }}
+        GH_TOKEN: ${{ inputs.github_token }}
+        OPT_OUT_TOPIC: ${{ inputs.opt_out_topic }}
+        REPOSITORIES: ${{ inputs.repositories }}
+        UPDATE_INPUTS: ${{ inputs.update_inputs }}
+      run: |
+        set -euo pipefail
+        # Fail with a workflow error command, escaping the characters which would end or alter it
+        error() {
+          local message=${1//'%'/%25}
+          message=${message//$'\r'/%0D}
+          echo "::error::${message//$'\n'/%0A}"
+          exit 1
+        }
+
+        if [ "$UPDATE_INPUTS" != always ] && [ "$UPDATE_INPUTS" != with_release ]; then
+          error "Input update_inputs must be 'always' or 'with_release', not '$UPDATE_INPUTS'"
+        fi
+        scripts="$GITHUB_ACTION_PATH/../../../$DCP_SDLC_DEVENVBASE/scripts"
+        latest=$("$scripts/dcp_sdlc_latest.sh")
+        requested=$(jq -cn --arg repositories "$REPOSITORIES" '[$repositories | splits("[\\s,]+") | select(. != "")]')
+        installed=$(gh api --paginate installation/repositories \
+          --jq '.repositories[] | {name, full_name, archived, default_branch, topics: (.topics // [])}' | jq -s 'sort_by(.name)')
+
+        workdir=$(mktemp -d)
+        selected=()
+        rows=()
+        failed=0
+        while IFS=$'\t' read -r name full_name archived opted_out default_branch; do
+          pinned=""
+          if [ "$archived" = true ]; then
+            result="skipped: archived"
+          elif [ "$opted_out" = true ]; then
+            result="skipped: opted out with topic \`$OPT_OUT_TOPIC\`"
+          elif ! gh api --header "Accept: application/vnd.github.raw+json" "repos/$full_name/contents/devenv.yaml?ref=$default_branch" \
+            >"$workdir/devenv.yaml" 2>"$workdir/error"; then
+            if grep -q "HTTP 404" "$workdir/error"; then
+              result="skipped: no devenv.yaml"
+            else
+              result="**failed**: $(head -n 1 "$workdir/error")"
+              failed=$((failed + 1))
+            fi
+          else
+            pinned=$(DEVENV_ROOT=$workdir "$scripts/dcp_sdlc_version.sh")
+            if [ -z "$pinned" ]; then
+              result="skipped: not pinned to $DCP_SDLC_REPOSITORY"
+            elif [ "$UPDATE_INPUTS" = with_release ] && [ "$pinned" = "$latest" ]; then
+              result="skipped: pinned to the latest release"
+            else
+              result=upgrade
+              selected+=("$name")
+            fi
+          fi
+          rows+=("| $name | $pinned | $result |")
+        done < <(jq -r --argjson requested "$requested" --arg topic "$OPT_OUT_TOPIC" '.[]
+          | select($requested == [] or (.name | IN($requested[])))
+          | [.name, .full_name, .archived, any(.topics[]; . == $topic), .default_branch] | @tsv' <<< "$installed")
+
+        while IFS= read -r name; do
+          rows+=("| $name | | **failed**: not in the installation |")
+          failed=$((failed + 1))
+        done < <(jq -r --argjson installed "$installed" '. - [$installed[].name] | .[]' <<< "$requested")
+
+        {
+          echo "repositories=$(printf '%s\n' "${selected[@]}" | jq -Rnc '[inputs | select(. != "")]')"
+          echo "count=${#selected[@]}"
+          echo "version=$latest"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "### Repositories to upgrade to $DCP_SDLC_REPOSITORY $latest"
+          echo
+          echo "| Repository | Pinned release | Result |"
+          echo "| --- | --- | --- |"
+          printf '%s\n' "${rows[@]}"
+        } >> "$GITHUB_STEP_SUMMARY"
+        if [ "$failed" -gt 0 ]; then
+          error "Repositories which could not be checked: $failed, see the job summary"
+        fi

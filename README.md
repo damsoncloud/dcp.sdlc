@@ -12,6 +12,9 @@ it, and reusable GitHub Actions workflows for container images and for keeping r
   devenv.
 * [`.github/actions/github_app_token/`](.github/actions/github_app_token/action.yml) - composite action creating a GitHub App installation token with the App's private key in
   Cloud KMS, without Nix or devenv.
+* [`.github/actions/dcp_sdlc_targets/`](.github/actions/dcp_sdlc_targets/action.yml), [`dcp_sdlc_upgrade/`](.github/actions/dcp_sdlc_upgrade/action.yml) and
+  [`sync_pull_request/`](.github/actions/sync_pull_request/action.yml) - composite actions of the `dcp-sdlc-upgrade.yaml` workflow, selecting the repositories to upgrade,
+  upgrading one and keeping its upgrade pull request.
 * [`.github/workflows/`](.github/workflows/) - reusable workflows (`workflow_call`) and this repository's own CI and release workflows.
 
 ## Using dcp.sdlc in a repository
@@ -50,9 +53,13 @@ Do not upgrade the references by hand or with Dependabot, which can only update 
 devenv shell: it creates a branch, upgrades to the release, the latest by default, updates all devenv inputs, runs `devenv test` and opens a pull request.
 `dcp_sdlc_upgrade [version]` only updates the references and the devenvbase lock.
 
-The scheduled [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) workflow tells when to upgrade. It validates the upgrade to the latest release in the runner and keeps
-one open GitHub issue, labelled `dcp.sdlc upgrade`, with the result and the command above; the issue is closed once the repository is up to date.The upgrade itself cannot be
-automated with `GITHUB_TOKEN`, which cannot push commits changing workflow files.
+The [`dcp-sdlc-upgrade.yaml`](.github/workflows/dcp-sdlc-upgrade.yaml) workflow automates the upgrade with a GitHub App, as `GITHUB_TOKEN` cannot push commits changing workflow
+files. Run from one repository, it keeps one pull request, labelled `dcp.sdlc upgrade`, in each repository the App is installed on which is pinned to dcp.sdlc, upgrading it to the
+latest release and updating all devenv inputs like `dcp_sdlc_upgrade_pr`. The pull request's CI validates the upgrade. A repository opts out with the `dcp-sdlc-no-auto-upgrade`
+topic, and closing the pull request without merging skips that release.
+
+The scheduled [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) workflow of a repository instead tells when to upgrade. It validates the upgrade to the latest release
+in the runner and keeps one open GitHub issue, labelled `dcp.sdlc upgrade`, with the result and the command above; the issue is closed once the repository is up to date.
 
 Repositories with Dependabot ignore this repository:
 
@@ -118,10 +125,18 @@ when the job ends: revoke it once it is no longer needed, as it is valid for an 
   run: gh api --method DELETE installation/token
 ```
 
+[`dcp_sdlc_targets`](.github/actions/dcp_sdlc_targets/action.yml), [`dcp_sdlc_upgrade`](.github/actions/dcp_sdlc_upgrade/action.yml) and
+[`sync_pull_request`](.github/actions/sync_pull_request/action.yml) are the steps of `dcp-sdlc-upgrade.yaml`. `dcp_sdlc_targets` selects the repositories of a GitHub App
+installation pinned to dcp.sdlc through the GitHub API, without a checkout, and lists the skipped ones with the reason in the job summary. `dcp_sdlc_upgrade` pins a checked-out
+repository to a release with the same [script](devenvbase/scripts/dcp_sdlc_pin.sh) as `dcp_sdlc_upgrade` and runs `devenv update` without entering the devenv shell.
+`sync_pull_request` keeps one pull request from a branch with the changes of a checkout, like `sync_issue` keeps an issue: it commits them through the GraphQL API, so the commit is
+signed by GitHub and attributed to the token's App, creates or updates the pull request, closes it without changes and does not open again one closed without merging. See the
+actions' descriptions and inputs for details.
+
 ## Reusable workflows
 
-The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` restores the Nix store cache, without saving it, unless input
-`cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
+The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` and `dcp-sdlc-upgrade.yaml` restore the Nix store cache, without saving
+it, unless input `cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
 with the same defaults.
 
 * [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, failing on vulnerabilities, and uploads the scan's SARIF
@@ -139,6 +154,13 @@ with the same defaults.
   `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
 * [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) checks for a newer dcp.sdlc release, validates the upgrade without pushing it and keeps an upgrade issue up to
   date; it fails when the upgrade does not pass validation. Permissions: `contents: read`, `issues: write`.
+* [`dcp-sdlc-upgrade.yaml`](.github/workflows/dcp-sdlc-upgrade.yaml) upgrades the repositories of a GitHub App installation pinned to dcp.sdlc, see [Upgrades](#upgrades). Job
+  `targets` selects them, then for each repository, `upgrade` runs `dcp_sdlc_upgrade` with a read-only token, revoked before running the repository's code, and `publish` applies
+  the changes, refusing any but content changes to `devenv.yaml`, `devenv.lock` and `.github/workflows/`, and runs `sync_pull_request` with a token restricted to the repository. A
+  failed repository does not stop the others and fails the run. Inputs: the App's `app_id`, its key's `kms_key_version`, `gcp_workload_identity_provider` and `gcp_service_account`
+  as for [`github_app_token`](#composite-actions); `repositories`, empty for all; `update_inputs`, `always` to update the devenv inputs monthly even without a new release, or
+  `with_release`; `dry_run` to only report the changes; `opt_out_topic`, `branch`, `label` and `cache_nix_store`. The App needs `contents`, `pull_requests` and `workflows` write
+  permissions. Permissions: `contents: read`, `id-token: write`.
 
 The container image release and scan workflows use `ghcr.io/<owner>/<repository>` in GitHub Packages by default. For a private image in Artifact Registry, set `registry_image` to
 the image path without a tag, and `gcp_workload_identity_provider` and `gcp_service_account` to the identity allowed to push and pull it.
@@ -277,6 +299,40 @@ jobs:
       contents: read
       issues: write
     uses: damsoncloud/dcp.sdlc/.github/workflows/dcp-sdlc-check.yaml@v2.0.0
+```
+
+```yaml
+# .github/workflows/dcp-sdlc-upgrade.yaml
+name: dcp.sdlc upgrade
+
+on:
+  schedule:
+    - cron: '0 5 1 * *'
+  workflow_dispatch:
+    inputs:
+      repositories:
+        description: Repositories to upgrade, empty for all
+        type: string
+        default: ''
+      dry_run:
+        description: Only report the changes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  upgrade:
+    uses: damsoncloud/dcp.sdlc/.github/workflows/dcp-sdlc-upgrade.yaml@v2.0.0
+    with:
+      app_id: ${{ vars.APP_ID }}
+      kms_key_version: ${{ vars.APP_KMS_KEY_VERSION }}
+      gcp_workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      gcp_service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      repositories: ${{ inputs.repositories }}
+      dry_run: ${{ inputs.dry_run || false }}
 ```
 
 ## Releases

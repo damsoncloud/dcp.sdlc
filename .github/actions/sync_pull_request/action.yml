@@ -1,0 +1,207 @@
+name: Synchronise a pull request
+description: >
+  Keeps one open pull request from `branch` with the changes in the working tree of the repository checked out at `path`, relative to its checked-out
+  commit, as `sync_issue` keeps one issue. With changes, it commits them on top of the checked-out commit through the GitHub GraphQL API, so the commit
+  is signed by GitHub and attributed to the token's user or App, force-updates `branch` to it, unless the branch already has the same content, and
+  creates the pull request or updates its title and body. Without changes, it closes the open pull request with `close_comment` and deletes `branch`.
+  Unless `reopen_closed` is 'true', it does not open a pull request when one with the same title from `branch` was closed without merging. Runs without
+  Nix or devenv, using git and the GitHub CLI of the runner; changes the git index of the checkout. The token needs `contents: write` and
+  `pull-requests: write`, and `workflows: write` to change workflow files.
+
+inputs:
+  repository:
+    description: Repository of the pull request as owner/name, the one checked out at `path`
+    required: false
+    default: ${{ github.repository }}
+  path:
+    description: Path of the checked-out repository
+    required: false
+    default: .
+  branch:
+    description: Head branch of the pull request, owned by this action, which force-updates and deletes it
+    required: true
+  base:
+    description: Base branch of the pull request; empty for the repository's default branch
+    required: false
+    default: ''
+  title:
+    description: Title of the pull request
+    required: true
+  body:
+    description: Body of the pull request in Markdown, used when `body_file` is empty
+    required: false
+    default: ''
+  body_file:
+    description: Path of a file with the body of the pull request in Markdown, taking precedence over `body`
+    required: false
+    default: ''
+  commit_message:
+    description: Headline of the commit; empty for the title
+    required: false
+    default: ''
+  label:
+    description: Label added to the pull request, created when missing; empty for none
+    required: false
+    default: ''
+  close_comment:
+    description: Comment added to the pull request closed for lack of changes
+    required: false
+    default: ''
+  reopen_closed:
+    description: "'true' opens a pull request even when one with the same title from `branch` was closed without merging"
+    required: false
+    default: 'false'
+  github_token:
+    description: Token used to push the branch and manage the pull request
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: >
+      'created', 'updated' (new commit), 'unchanged' (same content, title and body updated), 'closed' (no changes), 'none' (no changes and no open pull
+      request) or 'skipped' (closed without merging before)
+    value: ${{ steps.sync.outputs.result }}
+  number:
+    description: Number of the pull request, empty with result 'none'
+    value: ${{ steps.sync.outputs.number }}
+  url:
+    description: URL of the pull request, empty with result 'none'
+    value: ${{ steps.sync.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - id: sync
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        BASE: ${{ inputs.base }}
+        BODY: ${{ inputs.body }}
+        BODY_FILE: ${{ inputs.body_file }}
+        BRANCH: ${{ inputs.branch }}
+        CLOSE_COMMENT: ${{ inputs.close_comment }}
+        COMMIT_MESSAGE: ${{ inputs.commit_message }}
+        GH_TOKEN: ${{ inputs.github_token }}
+        LABEL: ${{ inputs.label }}
+        REOPEN_CLOSED: ${{ inputs.reopen_closed }}
+        REPOSITORY: ${{ inputs.repository }}
+        TITLE: ${{ inputs.title }}
+      run: |
+        set -euo pipefail
+        # Fail with a workflow error command, escaping the characters which would end or alter it
+        error() {
+          local message=${1//'%'/%25}
+          message=${message//$'\r'/%0D}
+          echo "::error::${message//$'\n'/%0A}"
+          exit 1
+        }
+
+        output() {
+          {
+            echo "result=$1"
+            echo "number=${2:-}"
+            echo "url=${3:-}"
+          } >> "$GITHUB_OUTPUT"
+        }
+
+        if [ "$REOPEN_CLOSED" != true ] && [ "$REOPEN_CLOSED" != false ]; then
+          error "Input reopen_closed must be 'true' or 'false', not '$REOPEN_CLOSED'"
+        fi
+        if [ -z "$BRANCH" ] || [ -z "$TITLE" ]; then
+          error "Inputs branch and title are required"
+        fi
+        owner=${REPOSITORY%%/*}
+        pulls="repos/$REPOSITORY/pulls"
+
+        open=$(gh api --method GET "$pulls" -f state=open -f head="$owner:$BRANCH" --jq '.[0] | select(.) | "\(.number) \(.html_url)"')
+        git add --all
+        if git diff --cached --quiet; then
+          if [ -n "$open" ]; then
+            if [ -n "$CLOSE_COMMENT" ]; then
+              gh api --method POST "repos/$REPOSITORY/issues/${open%% *}/comments" -f body="$CLOSE_COMMENT" >/dev/null
+            fi
+            gh api --method PATCH "$pulls/${open%% *}" -f state=closed >/dev/null
+          fi
+          # The branch may not exist
+          gh api --method DELETE "repos/$REPOSITORY/git/refs/heads/$BRANCH" >/dev/null 2>&1 || true
+          if [ -n "$open" ]; then
+            output closed "${open%% *}" "${open#* }"
+          else
+            output none
+          fi
+          exit 0
+        fi
+
+        if [ -z "$open" ] && [ "$REOPEN_CLOSED" = false ]; then
+          closed=$(gh api --method GET --paginate "$pulls" -f state=closed -f head="$owner:$BRANCH" \
+            --jq '.[] | select(.merged_at == null and .title == env.TITLE) | "\(.number) \(.html_url)"')
+          if [ -n "$closed" ]; then
+            closed=${closed%%$'\n'*}
+            echo "::notice::Pull request #${closed%% *} with the title '$TITLE' was closed without merging, so it is not opened again"
+            output skipped "${closed%% *}" "${closed#* }"
+            exit 0
+          fi
+        fi
+
+        head=$(git rev-parse HEAD)
+        # The branch's current commit, empty when the branch does not exist
+        current=$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || true)
+        if [ -n "$current" ] && [ "$(gh api "repos/$REPOSITORY/git/commits/$current" --jq .tree.sha)" = "$(git write-tree)" ]; then
+          result=unchanged
+        else
+          result=updated
+          # Commit on a temporary branch from the checked-out commit, then move the branch to it, so an open pull request never shows an empty diff
+          temporary="$BRANCH-sync-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api --method POST "repos/$REPOSITORY/git/refs" -f ref="refs/heads/$temporary" -f sha="$head" >/dev/null
+          trap 'gh api --method DELETE "repos/$REPOSITORY/git/refs/heads/$temporary" >/dev/null || true' EXIT
+
+          changes="$RUNNER_TEMP/sync_pull_request_changes.json"
+          contents="$RUNNER_TEMP/sync_pull_request_contents"
+          echo '{"additions": [], "deletions": []}' > "$changes"
+          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+            if [ "$status" = D ]; then
+              jq --arg path "$path" '.deletions += [{path: $path}]' "$changes" > "$changes.new"
+            elif [ -L "$path" ]; then
+              error "Cannot commit the symbolic link $path through the GitHub API"
+            else
+              base64 < "$path" | tr -d '\n' > "$contents"
+              jq --arg path "$path" --rawfile contents "$contents" '.additions += [{path: $path, contents: $contents}]' "$changes" > "$changes.new"
+            fi
+            mv "$changes.new" "$changes"
+          done < <(git diff --cached --name-status --no-renames -z)
+
+          request="$RUNNER_TEMP/sync_pull_request_request.json"
+          jq -n --arg repository "$REPOSITORY" --arg branch "$temporary" --arg head "$head" --arg message "${COMMIT_MESSAGE:-$TITLE}" \
+            --slurpfile changes "$changes" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: $message},
+                fileChanges: $changes[0]
+              }}
+            }' > "$request"
+          commit=$(gh api graphql --input "$request" --jq .data.createCommitOnBranch.commit.oid)
+          if [ -n "$current" ]; then
+            gh api --method PATCH "repos/$REPOSITORY/git/refs/heads/$BRANCH" -f sha="$commit" -F force=true >/dev/null
+          else
+            gh api --method POST "repos/$REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" >/dev/null
+          fi
+        fi
+
+        if [ -z "$BODY_FILE" ]; then
+          BODY_FILE="$RUNNER_TEMP/sync_pull_request_body.md"
+          printf '%s\n' "$BODY" > "$BODY_FILE"
+        fi
+        if [ -n "$open" ]; then
+          pull=$(gh api --method PATCH "$pulls/${open%% *}" -f title="$TITLE" -F body=@"$BODY_FILE" --jq '"\(.number) \(.html_url)"')
+        else
+          pull=$(gh api --method POST "$pulls" -f title="$TITLE" -f head="$BRANCH" -f base="${BASE:-$(gh api "repos/$REPOSITORY" --jq .default_branch)}" \
+            -F body=@"$BODY_FILE" --jq '"\(.number) \(.html_url)"')
+          result=created
+        fi
+        if [ -n "$LABEL" ]; then
+          gh api --method POST "repos/$REPOSITORY/issues/${pull%% *}/labels" -f "labels[]=$LABEL" >/dev/null
+        fi
+        output "$result" "${pull%% *}" "${pull#* }"
