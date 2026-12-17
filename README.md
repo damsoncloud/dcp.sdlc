@@ -10,6 +10,8 @@ it, and reusable GitHub Actions workflows for container images and for keeping r
   authenticating to Google Cloud.
 * [`.github/actions/dcp_sdlc_versions/`](.github/actions/dcp_sdlc_versions/action.yml) - composite action comparing the pinned and the latest dcp.sdlc release without Nix or
   devenv.
+* [`.github/actions/github_app_token/`](.github/actions/github_app_token/action.yml) - composite action creating a GitHub App installation token with the App's private key in
+  Cloud KMS, without Nix or devenv.
 * [`.github/workflows/`](.github/workflows/) - reusable workflows (`workflow_call`) and this repository's own CI and release workflows.
 
 ## Using dcp.sdlc in a repository
@@ -90,6 +92,31 @@ once the condition clears. Issues match by label, and optionally by exact title,
 [`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the dcp.sdlc
 `repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository` defaults to
 `damsoncloud/dcp.sdlc`.
+
+[`github_app_token`](.github/actions/github_app_token/action.yml) creates an installation token of a GitHub App whose private key is imported into Cloud KMS, so the key is never a
+secret of the calling repository. It authenticates to Google Cloud with Workload Identity Federation, signs the App's JSON Web Token with the `kms_key_version` and exchanges it for
+a token restricted to the `repositories`, by default the current repository, and the `permissions`. Only `*` gives all repositories of the installation or all permissions of the
+App, so an empty or unset value never widens the token. The key version needs an RSA PKCS#1 v1.5 SHA-256 signing algorithm, e.g. `RSA_SIGN_PKCS1_2048_SHA256`, and the
+`gcp_service_account` the `roles/cloudkms.signer` role on the key. The job grants `id-token: write`. Unlike the token of `actions/create-github-app-token`, the token is not revoked
+when the job ends: revoke it once it is no longer needed, as it is valid for an hour.
+
+```yaml
+- id: app-token
+  uses: damsoncloud/dcp.sdlc/.github/actions/github_app_token@v2
+  with:
+    app_id: ${{ vars.APP_ID }}
+    kms_key_version: ${{ vars.APP_KMS_KEY_VERSION }}
+    gcp_workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+    gcp_service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+    repositories: example-repository
+    permissions: '{"contents": "write", "pull_requests": "write"}'
+# ...
+- if: ${{ always() && steps.app-token.outputs.token != '' }}
+  name: Revoke the GitHub App token
+  env:
+    GH_TOKEN: ${{ steps.app-token.outputs.token }}
+  run: gh api --method DELETE installation/token
+```
 
 ## Reusable workflows
 

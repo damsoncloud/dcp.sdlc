@@ -11,6 +11,7 @@ in
       p.bats-support
     ]))
     pkgs.jq
+    pkgs.openssl
     pkgs.shellcheck
     # keep-sorted end
   ];
