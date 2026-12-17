@@ -80,7 +80,10 @@ in
       after = [ "ruff" ];
     };
     shellcheck.enable = true;
-    terraform-format.enable = true;
+    terraform-format = {
+      enable = true;
+      files = "\\.(tf|tfvars|tftest\\.hcl)$";
+    };
     terraform-validate.enable = true;
     trufflehog.enable = true;
     yamllint = {
