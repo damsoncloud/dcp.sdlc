@@ -8,8 +8,6 @@ it, and reusable GitHub Actions workflows for container images and for keeping r
 * [`devenvbase/`](devenvbase/README.md) - reusable base for devenv configurations: git hooks, Python baseline, Terraform module, container image and versioning scripts.
 * [`.github/actions/initialise_devenv/`](.github/actions/initialise_devenv/action.yml) - composite action installing Nix and devenv, running `devenv test` and optionally
   authenticating to Google Cloud.
-* [`.github/actions/dcp_sdlc_versions/`](.github/actions/dcp_sdlc_versions/action.yml) - composite action comparing the pinned and the latest dcp.sdlc release without Nix or
-  devenv.
 * [`.github/actions/github_app_token/`](.github/actions/github_app_token/action.yml) - composite action creating a GitHub App installation token with the App's private key in
   Cloud KMS, without Nix or devenv.
 * [`.github/actions/dcp_sdlc_targets/`](.github/actions/dcp_sdlc_targets/action.yml), [`dcp_sdlc_upgrade/`](.github/actions/dcp_sdlc_upgrade/action.yml) and
@@ -58,9 +56,6 @@ files. Run from one repository, it keeps one pull request, labelled `dcp.sdlc up
 latest release and updating all devenv inputs like `dcp_sdlc_upgrade_pr`. The pull request's CI validates the upgrade. A repository opts out with the `dcp-sdlc-no-auto-upgrade`
 topic, and closing the pull request without merging skips that release.
 
-The scheduled [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) workflow of a repository instead tells when to upgrade. It validates the upgrade to the latest release
-in the runner and keeps one open GitHub issue, labelled `dcp.sdlc upgrade`, with the result and the command above; the issue is closed once the repository is up to date.
-
 Repositories with Dependabot ignore this repository:
 
 ```yaml
@@ -92,13 +87,9 @@ raise it when the store size which the job's post step reports is larger, so tha
     github_access_token: ${{ github.token }}
 ```
 
-[`sync_issue`](.github/actions/sync_issue/action.yml) keeps one open GitHub issue while a condition reported by a workflow holds, updating its title and body, and closes it
-once the condition clears. Issues match by label, and optionally by exact title, so one label can carry an issue per subject. The `dcp-sdlc-check.yaml` and
-`container-image-scan.yaml` workflows use it. See the action's description and inputs for details.
-
-[`dcp_sdlc_versions`](.github/actions/dcp_sdlc_versions/action.yml) outputs the `current` and `latest` dcp.sdlc releases, whether the repository is `outdated` and the dcp.sdlc
-`repository`, running the same [scripts](devenvbase/scripts/) as `dcp_sdlc_version` and `dcp_sdlc_latest` without installing Nix or devenv. Input `repository` defaults to
-`damsoncloud/dcp.sdlc`.
+[`sync_issue`](.github/actions/sync_issue/action.yml) keeps one open GitHub issue while a condition reported by a workflow holds, updating its title and body, and closes it once
+the condition clears. Issues match by label, and optionally by exact title, so one label can carry an issue per subject. The `container-image-scan.yaml` workflow uses it. See the
+action's description and inputs for details.
 
 [`github_app_token`](.github/actions/github_app_token/action.yml) creates an installation token of a GitHub App whose private key is imported into Cloud KMS, so the key is never a
 secret of the calling repository. It authenticates to Google Cloud with Workload Identity Federation, signs the App's JSON Web Token with the `kms_key_version` and exchanges it for
@@ -135,9 +126,9 @@ actions' descriptions and inputs for details.
 
 ## Reusable workflows
 
-The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-check.yaml` and `dcp-sdlc-upgrade.yaml` restore the Nix store cache, without saving it,
-unless input `cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to
-[`initialise_devenv`](#composite-actions), with the same defaults.
+The callers grant the listed permissions; reusable workflows cannot exceed them. `dcp-sdlc-upgrade.yaml` restores the Nix store cache, without saving it, unless input
+`cache_nix_store` is `false`. The other workflows pass inputs `cache_nix_store`, `cache_nix_store_max_size` and `cache_nix_store_save` to [`initialise_devenv`](#composite-actions),
+with the same defaults.
 
 * [`container-image-ci.yaml`](.github/workflows/container-image-ci.yaml) builds, smoke-tests and scans the container image, failing on vulnerabilities, and uploads the scan's SARIF
   report to GitHub code scanning unless input `upload_sarif` is `false`. It runs `devenv test` unless input `skip_devenv_test` is `true`. Permissions: `contents: read`, plus
@@ -152,8 +143,6 @@ unless input `cache_nix_store` is `false`. The other workflows pass inputs `cach
 * [`github-release.yaml`](.github/workflows/github-release.yaml) bumps the version from the latest `v*` tag and creates a GitHub release with its `vX.Y.Z` tag, without a floating
   major tag. For repositories whose release is only the tag, e.g. Terraform modules, which the Terraform Registry publishes from their tags. Runs on the default branch only. Input
   `bump`: `major`, `minor` or `patch`. Permissions: `contents: write`.
-* [`dcp-sdlc-check.yaml`](.github/workflows/dcp-sdlc-check.yaml) checks for a newer dcp.sdlc release, validates the upgrade without pushing it and keeps an upgrade issue up to
-  date; it fails when the upgrade does not pass validation. Permissions: `contents: read`, `issues: write`.
 * [`dcp-sdlc-upgrade.yaml`](.github/workflows/dcp-sdlc-upgrade.yaml) upgrades the repositories of a GitHub App installation pinned to dcp.sdlc, see [Upgrades](#upgrades). Job
   `targets` selects them, then for each repository, `checkout` checks it out with a read-only token, `upgrade` runs `dcp_sdlc_upgrade` without any token or `id-token: write`, as it
   runs the repository's code, and `publish` applies the changes, refusing any but content changes to `devenv.yaml`, `devenv.lock` and `.github/workflows/`, and runs
@@ -280,26 +269,6 @@ jobs:
       registry_image: europe-west4-docker.pkg.dev/<project>/<repository>/<image>
       gcp_workload_identity_provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
       gcp_service_account: <name>@<project>.iam.gserviceaccount.com
-```
-
-```yaml
-# .github/workflows/dcp-sdlc-check.yaml
-name: dcp.sdlc check
-
-on:
-  schedule:
-    - cron: '0 5 * * 1'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  check:
-    permissions:
-      contents: read
-      issues: write
-    uses: damsoncloud/dcp.sdlc/.github/workflows/dcp-sdlc-check.yaml@v2.0.0
 ```
 
 ```yaml

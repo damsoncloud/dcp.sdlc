@@ -12,12 +12,6 @@ setup() {
   assert_success
 }
 
-@test "dcp_sdlc_versions action defaults to the devenv repository and devenvbase names" {
-  run cat "$BATS_TEST_DIRNAME/../.github/actions/dcp_sdlc_versions/action.yml"
-  assert_line "    default: $DCP_SDLC_REPOSITORY"
-  assert_line "        DCP_SDLC_DEVENVBASE: $DCP_SDLC_DEVENVBASE"
-}
-
 @test "dcp_sdlc_version prints the release devenvbase is pinned to" {
   commit_files devenv.yaml "$(devenv_yaml /v1.2.3)"
   run dcp_sdlc_version
