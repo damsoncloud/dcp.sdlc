@@ -7,7 +7,8 @@ setup() {
   step_script "$BATS_TEST_DIRNAME/../.github/actions/sync_pull_request/action.yml" sync >"$SCRIPT"
 
   # Serves the open and closed pull requests of GH_OPEN_PULLS and GH_CLOSED_PULLS through the --jq filter, the branch's commit GH_BRANCH_COMMIT,
-  # missing when empty, and its tree GH_BRANCH_TREE, creates commit c0ffee and pull request 42, and keeps the GraphQL request and the body
+  # failing like gh with GH_BRANCH_ERROR and GH_BRANCH_STATUS when empty, and its tree GH_BRANCH_TREE, creates commit c0ffee and pull request 42,
+  # and keeps the GraphQL request and the body
   # shellcheck disable=SC2016 # expanded by the stub
   stub gh '
 args="$*"
@@ -24,7 +25,11 @@ case $args in
   *"pulls -f state=open"*) printf "%s" "$GH_OPEN_PULLS" | jq -r "$filter" ;;
   *"pulls -f state=closed"*) printf "%s" "$GH_CLOSED_PULLS" | jq -r "$filter" ;;
   *git/ref/heads/*)
-    if [ -z "$GH_BRANCH_COMMIT" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    if [ -z "$GH_BRANCH_COMMIT" ]; then
+      echo "{\"message\":\"$GH_BRANCH_ERROR\",\"status\":\"$GH_BRANCH_STATUS\"}"
+      echo "gh: $GH_BRANCH_ERROR (HTTP $GH_BRANCH_STATUS)" >&2
+      exit 1
+    fi
     echo "$GH_BRANCH_COMMIT" ;;
   *git/commits/*) echo "$GH_BRANCH_TREE" ;;
   "api graphql"*) echo c0ffee ;;
@@ -41,6 +46,7 @@ esac'
   HEAD_COMMIT=$(git rev-parse HEAD)
   export REPOSITORY=example/repository BRANCH=chore/upgrade BASE="" TITLE=Upgrade BODY="Body text" BODY_FILE="" COMMIT_MESSAGE="" LABEL="" \
     CLOSE_COMMENT="" REOPEN_CLOSED=false GH_OPEN_PULLS='[]' GH_CLOSED_PULLS='[]' GH_BRANCH_COMMIT="" GH_BRANCH_TREE="" \
+    GH_BRANCH_ERROR="Not Found" GH_BRANCH_STATUS=404 \
     GITHUB_RUN_ID=100 GITHUB_RUN_ATTEMPT=2 RUNNER_TEMP="$BATS_TEST_TMPDIR" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/github_output"
   touch "$GITHUB_OUTPUT"
 }
@@ -195,4 +201,12 @@ url="
   run tail -n 1 "$STUBS/gh.calls"
   assert_output "api --method DELETE repos/example/repository/git/refs/heads/chore/upgrade-sync-100-2"
   refute grep -q "^api graphql" "$STUBS/gh.calls"
+}
+
+@test "fails when the branch cannot be read for another reason than a missing branch" {
+  change_files
+  GH_BRANCH_ERROR="Server Error" GH_BRANCH_STATUS=500 run bash "$SCRIPT"
+  assert_failure
+  assert_output "::error::gh: Server Error (HTTP 500)"
+  refute grep -q -e "--method POST" "$STUBS/gh.calls"
 }

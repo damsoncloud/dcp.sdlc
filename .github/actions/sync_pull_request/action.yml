@@ -145,8 +145,12 @@ runs:
         fi
 
         head=$(git rev-parse HEAD)
-        # The branch's current commit, empty when the branch does not exist
-        current=$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null || true)
+        # The branch's current commit, empty when the branch does not exist; gh prints the body of an error response to stdout
+        error_file="$RUNNER_TEMP/sync_pull_request_error"
+        if ! current=$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>"$error_file"); then
+          grep -q "HTTP 404" "$error_file" || error "$(cat "$error_file")"
+          current=""
+        fi
         if [ -n "$current" ] && [ "$(gh api "repos/$REPOSITORY/git/commits/$current" --jq .tree.sha)" = "$(git write-tree)" ]; then
           result=unchanged
         else
